@@ -19,7 +19,7 @@ interface Props {
 const CACHE_PREFIX = 'qr_cache_';
 
 export default function QRDisplay({ token, name, org, isAttended }: Props) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const canvasRef = useRef<HTMLDivElement>(null);
   const [cachedFromStorage, setCachedFromStorage] = useState(false);
 
   // QR 렌더링 후 localStorage에 캐시
