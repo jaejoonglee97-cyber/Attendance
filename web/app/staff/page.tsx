@@ -1,0 +1,478 @@
+'use client';
+
+/**
+ * /staff — 스태프 QR 스캐너 페이지
+ *
+ * 기능:
+ * 1. PIN 로그인 (JWT 토큰 발급 → localStorage 저장)
+ * 2. QR 스캔 → /api/scan 호출 → 결과 표시
+ * 3. 오프라인 명단 사전 동기화 (IndexedDB)
+ * 4. 재인쇄 버튼
+ * 5. Print Bridge 상태 표시
+ */
+
+import { useState, useEffect, useCallback } from 'react';
+import dynamic from 'next/dynamic';
+
+const Scanner = dynamic(() => import('@/components/Scanner'), {
+  ssr: false,
+  loading: () => (
+    <div className="flex items-center justify-center h-64 bg-gray-100 rounded-xl">
+      <div className="w-8 h-8 border-4 border-primary-600 border-t-transparent rounded-full animate-spin" />
+    </div>
+  ),
+});
+
+type ScanStatus = 'idle' | 'loading' | 'success' | 'already_attended' | 'not_found' | 'error';
+
+interface ScanResult {
+  status: ScanStatus;
+  name?: string;
+  org?: string;
+  attendedAt?: string;
+  printed?: boolean;
+  printError?: string;
+  error?: string;
+  token?: string;
+}
+
+const TOKEN_KEY = 'staff_auth_token';
+const OFFLINE_DB_KEY = 'offline_attendees';
+
+export default function StaffPage() {
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [pin, setPin] = useState('');
+  const [pinError, setPinError] = useState('');
+  const [pinLoading, setPinLoading] = useState(false);
+
+  const [scannerActive, setScannerActive] = useState(false);
+  const [scanResult, setScanResult] = useState<ScanResult | null>(null);
+  const [manualToken, setManualToken] = useState('');
+
+  const [printBridgeStatus, setPrintBridgeStatus] = useState<'unknown' | 'online' | 'offline'>('unknown');
+  const [offlineSyncStatus, setOfflineSyncStatus] = useState<'idle' | 'syncing' | 'done' | 'error'>('idle');
+
+  const eventName = typeof window !== 'undefined'
+    ? (process.env.NEXT_PUBLIC_EVENT_NAME ?? '행사')
+    : '행사';
+
+  // ── 인증 토큰 복원 ─────────────────────────────────────────────────────────
+  useEffect(() => {
+    const stored = localStorage.getItem(TOKEN_KEY);
+    if (stored) setAuthToken(stored);
+  }, []);
+
+  // ── 로그인 후 초기화 ───────────────────────────────────────────────────────
+  useEffect(() => {
+    if (!authToken) return;
+    checkPrintBridge();
+    prefetchOfflineData();
+  }, [authToken]);
+
+  // ── PIN 로그인 ─────────────────────────────────────────────────────────────
+  async function handleLogin(e: React.FormEvent) {
+    e.preventDefault();
+    setPinLoading(true);
+    setPinError('');
+
+    try {
+      const res = await fetch('/api/auth/staff', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin }),
+      });
+      const data = await res.json();
+
+      if (!res.ok) {
+        setPinError(data.error ?? '로그인 실패');
+        return;
+      }
+
+      localStorage.setItem(TOKEN_KEY, data.token);
+      setAuthToken(data.token);
+    } catch {
+      setPinError('네트워크 오류가 발생했습니다.');
+    } finally {
+      setPinLoading(false);
+      setPin('');
+    }
+  }
+
+  function handleLogout() {
+    localStorage.removeItem(TOKEN_KEY);
+    setAuthToken(null);
+    setScannerActive(false);
+    setScanResult(null);
+  }
+
+  // ── Print Bridge 상태 확인 ─────────────────────────────────────────────────
+  async function checkPrintBridge() {
+    try {
+      const res = await fetch('/api/print', {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      const data = await res.json();
+      setPrintBridgeStatus(data.online ? 'online' : 'offline');
+    } catch {
+      setPrintBridgeStatus('offline');
+    }
+  }
+
+  // ── 오프라인 명단 동기화 ───────────────────────────────────────────────────
+  async function prefetchOfflineData() {
+    setOfflineSyncStatus('syncing');
+    try {
+      const res = await fetch('/api/attendees/all', {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      if (!res.ok) throw new Error('API 오류');
+      const data = await res.json();
+      localStorage.setItem(OFFLINE_DB_KEY, JSON.stringify(data));
+      localStorage.setItem(OFFLINE_DB_KEY + '_ts', Date.now().toString());
+      setOfflineSyncStatus('done');
+    } catch {
+      setOfflineSyncStatus('error');
+    }
+  }
+
+  // ── QR 스캔 처리 ──────────────────────────────────────────────────────────
+  const handleScan = useCallback(async (token: string) => {
+    setScannerActive(false);
+    setScanResult({ status: 'loading', token });
+
+    try {
+      const res = await fetch('/api/scan', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ token }),
+      });
+      const data = await res.json();
+
+      if (res.status === 401) {
+        handleLogout();
+        return;
+      }
+
+      setScanResult({
+        status: data.status ?? (res.ok ? 'success' : 'error'),
+        ...data,
+        token,
+      });
+    } catch {
+      // 오프라인 폴백 — IndexedDB에서 조회
+      const offlineResult = lookupOffline(token);
+      setScanResult(
+        offlineResult
+          ? { status: 'success', ...offlineResult, token, printError: '오프라인 모드 — 인쇄 불가' }
+          : { status: 'error', error: '네트워크 오류. 오프라인 캐시에도 없는 참가자입니다.', token }
+      );
+    }
+  }, [authToken]);
+
+  function lookupOffline(token: string) {
+    const raw = localStorage.getItem(OFFLINE_DB_KEY);
+    if (!raw) return null;
+    const list: Array<{ qrToken: string; name: string; org: string; isAttended: boolean; attendedAt: string | null }> = JSON.parse(raw);
+    const found = list.find((a) => a.qrToken === token);
+    if (!found) return null;
+    return { name: found.name, org: found.org, isAttended: found.isAttended, attendedAt: found.attendedAt };
+  }
+
+  // ── 재인쇄 ────────────────────────────────────────────────────────────────
+  async function handleReprint() {
+    if (!scanResult?.token) return;
+    try {
+      const res = await fetch('/api/scan', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ token: scanResult.token }),
+      });
+      const data = await res.json();
+      setScanResult((prev) => prev ? { ...prev, printed: data.success, printError: data.error } : prev);
+    } catch {
+      setScanResult((prev) => prev ? { ...prev, printError: '재인쇄 요청 실패' } : prev);
+    }
+  }
+
+  // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  // PIN 로그인 화면
+  // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  if (!authToken) {
+    return (
+      <main className="min-h-screen flex items-center justify-center bg-primary-900 px-4">
+        <div className="max-w-sm w-full">
+          <div className="text-center mb-8">
+            <h1 className="text-2xl font-bold text-white mb-1">{eventName}</h1>
+            <p className="text-primary-200 text-sm">스태프 전용</p>
+          </div>
+
+          <form onSubmit={handleLogin} className="card space-y-4">
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">
+                스태프 PIN
+              </label>
+              <input
+                type="password"
+                inputMode="numeric"
+                value={pin}
+                onChange={(e) => setPin(e.target.value)}
+                placeholder="PIN 입력"
+                className="w-full border border-gray-300 rounded-xl px-4 py-3 text-center text-2xl tracking-widest focus:outline-none focus:ring-2 focus:ring-primary-500"
+                maxLength={8}
+                autoFocus
+              />
+              {pinError && <p className="text-red-500 text-sm mt-1">{pinError}</p>}
+            </div>
+            <button
+              type="submit"
+              disabled={pinLoading || pin.length < 4}
+              className="btn-primary w-full"
+            >
+              {pinLoading ? '확인 중...' : '입장'}
+            </button>
+          </form>
+        </div>
+      </main>
+    );
+  }
+
+  // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  // 스태프 메인 화면
+  // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  return (
+    <main className="min-h-screen bg-gray-50">
+      {/* 헤더 */}
+      <header className="bg-primary-800 text-white px-4 py-3 flex items-center justify-between">
+        <div>
+          <p className="font-bold">{eventName}</p>
+          <p className="text-xs text-primary-200">스태프 콘솔</p>
+        </div>
+        <div className="flex items-center gap-3">
+          {/* Print Bridge 상태 */}
+          <div className="flex items-center gap-1 text-xs">
+            <span
+              className={`w-2 h-2 rounded-full ${
+                printBridgeStatus === 'online' ? 'bg-green-400' :
+                printBridgeStatus === 'offline' ? 'bg-red-400' : 'bg-gray-400'
+              }`}
+            />
+            <span className="text-primary-200">
+              {printBridgeStatus === 'online' ? '프린터 연결됨' :
+               printBridgeStatus === 'offline' ? '프린터 오프라인' : '프린터 확인 중'}
+            </span>
+          </div>
+          <button onClick={handleLogout} className="text-xs text-primary-200 hover:text-white">
+            로그아웃
+          </button>
+        </div>
+      </header>
+
+      <div className="max-w-sm mx-auto px-4 py-6 space-y-4">
+        {/* 오프라인 동기화 상태 */}
+        {offlineSyncStatus !== 'idle' && (
+          <div className={`text-xs px-3 py-2 rounded-lg flex items-center gap-2 ${
+            offlineSyncStatus === 'done' ? 'bg-green-50 text-green-700' :
+            offlineSyncStatus === 'syncing' ? 'bg-blue-50 text-blue-700' :
+            'bg-amber-50 text-amber-700'
+          }`}>
+            {offlineSyncStatus === 'syncing' && (
+              <div className="w-3 h-3 border-2 border-current border-t-transparent rounded-full animate-spin flex-shrink-0" />
+            )}
+            {offlineSyncStatus === 'done' && '✓ 오프라인 명단 동기화 완료'}
+            {offlineSyncStatus === 'syncing' && '명단 동기화 중...'}
+            {offlineSyncStatus === 'error' && '명단 동기화 실패 — 온라인 전용 모드'}
+          </div>
+        )}
+
+        {/* 스캔 결과 */}
+        {scanResult && scanResult.status !== 'loading' && (
+          <ScanResultCard
+            result={scanResult}
+            onReprint={handleReprint}
+            onNextScan={() => {
+              setScanResult(null);
+              setScannerActive(true);
+            }}
+          />
+        )}
+
+        {/* 로딩 */}
+        {scanResult?.status === 'loading' && (
+          <div className="card flex items-center gap-3">
+            <div className="w-8 h-8 border-4 border-primary-600 border-t-transparent rounded-full animate-spin flex-shrink-0" />
+            <p className="text-gray-600">처리 중...</p>
+          </div>
+        )}
+
+        {/* 스캐너 */}
+        {!scanResult && (
+          <div className="card space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="font-semibold text-gray-800">QR 코드 스캔</h2>
+              <button
+                onClick={() => setScannerActive((v) => !v)}
+                className={`text-sm font-medium px-3 py-1 rounded-lg transition-colors ${
+                  scannerActive
+                    ? 'bg-red-100 text-red-700 hover:bg-red-200'
+                    : 'bg-primary-100 text-primary-700 hover:bg-primary-200'
+                }`}
+              >
+                {scannerActive ? '카메라 끄기' : '카메라 켜기'}
+              </button>
+            </div>
+
+            <Scanner onScan={handleScan} active={scannerActive} />
+          </div>
+        )}
+
+        {/* 수동 토큰 입력 (대체 수단) */}
+        {!scanResult && (
+          <details className="card">
+            <summary className="text-sm text-gray-500 cursor-pointer select-none">
+              수동 입력 (카메라 사용 불가 시)
+            </summary>
+            <form
+              className="mt-3 flex gap-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (manualToken.trim()) {
+                  handleScan(manualToken.trim());
+                  setManualToken('');
+                }
+              }}
+            >
+              <input
+                type="text"
+                value={manualToken}
+                onChange={(e) => setManualToken(e.target.value)}
+                placeholder="QR 토큰 (UUID) 입력"
+                className="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500"
+              />
+              <button
+                type="submit"
+                className="bg-primary-700 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-primary-800"
+              >
+                확인
+              </button>
+            </form>
+          </details>
+        )}
+
+        {/* 새로고침 버튼 */}
+        <button
+          onClick={() => { checkPrintBridge(); prefetchOfflineData(); }}
+          className="w-full text-sm text-gray-400 hover:text-gray-600 py-2"
+        >
+          상태 새로고침
+        </button>
+      </div>
+    </main>
+  );
+}
+
+// ── 스캔 결과 카드 ─────────────────────────────────────────────────────────
+function ScanResultCard({
+  result,
+  onReprint,
+  onNextScan,
+}: {
+  result: ScanResult;
+  onReprint: () => void;
+  onNextScan: () => void;
+}) {
+  const statusConfig = {
+    success: {
+      bg: 'status-success',
+      icon: '✓',
+      iconBg: 'bg-green-500',
+      label: '출석 처리 완료',
+    },
+    already_attended: {
+      bg: 'status-warning',
+      icon: '!',
+      iconBg: 'bg-amber-500',
+      label: '이미 출석 처리됨',
+    },
+    not_found: {
+      bg: 'status-error',
+      icon: '✗',
+      iconBg: 'bg-red-500',
+      label: '미등록 참가자',
+    },
+    error: {
+      bg: 'status-error',
+      icon: '✗',
+      iconBg: 'bg-red-500',
+      label: '오류 발생',
+    },
+    loading: { bg: '', icon: '', iconBg: '', label: '' },
+    idle: { bg: '', icon: '', iconBg: '', label: '' },
+  }[result.status] ?? { bg: 'status-error', icon: '?', iconBg: 'bg-gray-500', label: '알 수 없음' };
+
+  return (
+    <div className="card space-y-4">
+      <div className={`rounded-xl p-4 ${statusConfig.bg}`}>
+        <div className="flex items-start gap-3">
+          <div className={`w-8 h-8 ${statusConfig.iconBg} text-white rounded-full flex items-center justify-center font-bold flex-shrink-0`}>
+            {statusConfig.icon}
+          </div>
+          <div className="flex-1 min-w-0">
+            <p className="font-semibold">{statusConfig.label}</p>
+            {result.name && (
+              <p className="text-xl font-bold mt-1 truncate">{result.name}</p>
+            )}
+            {result.org && (
+              <p className="text-sm opacity-75 truncate">{result.org}</p>
+            )}
+            {result.attendedAt && result.status === 'already_attended' && (
+              <p className="text-xs opacity-60 mt-1">
+                최초 출석: {new Date(result.attendedAt).toLocaleTimeString('ko-KR')}
+              </p>
+            )}
+            {result.error && (
+              <p className="text-sm mt-1">{result.error}</p>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* 인쇄 상태 */}
+      {(result.status === 'success' || result.status === 'already_attended') && (
+        <div className="flex items-center justify-between text-sm">
+          <span className="text-gray-500">명찰 인쇄</span>
+          {result.printed ? (
+            <span className="text-green-600 font-medium">인쇄 완료</span>
+          ) : (
+            <span className="text-amber-600">
+              {result.printError ?? '인쇄 안됨'}
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* 버튼 */}
+      <div className="flex gap-2">
+        {(result.status === 'success' || result.status === 'already_attended') && (
+          <button
+            onClick={onReprint}
+            className="flex-1 btn-secondary text-sm py-2"
+          >
+            재인쇄
+          </button>
+        )}
+        <button
+          onClick={onNextScan}
+          className="flex-1 btn-primary text-sm py-2"
+        >
+          다음 스캔
+        </button>
+      </div>
+    </div>
+  );
+}
