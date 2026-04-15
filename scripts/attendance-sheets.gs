@@ -10,7 +10,7 @@
  * 5. 트리거 설정: 시계 아이콘 → 트리거 추가
  *    → 함수: onFormSubmit / 이벤트: 스프레드시트 → 폼 제출 시
  *
- * [Form_Responses 컬럼 구조]
+ * [설문지 응답 시트1 컬럼 구조]
  * A(0): 타임스탬프
  * B(1): 1. 참석자 성함
  * C(2): 2. 소속 기관/단체명
@@ -35,7 +35,7 @@
 // ★ 설정값 (환경에 맞게 수정)
 // ═══════════════════════════════════════════════════════════════════════════
 const CONFIG = {
-  FORM_SHEET:       'Form_Responses',
+  FORM_SHEET:       '설문지 응답 시트1',
   ATTENDANCE_SHEET: '출석명단',
   APP_URL:          'https://your-app.vercel.app', // ← 배포 후 실제 URL 입력
 
@@ -78,6 +78,9 @@ function setupAttendanceSheet() {
                .setFontColor('#ffffff');
     sheet.setFrozenRows(1);
   }
+
+  // D열(phone_last4)을 텍스트 형식으로 지정 — 앞자리 0 보존
+  sheet.getRange('D:D').setNumberFormat('@');
 
   const added = syncAllOfflineAttendees_();
   SpreadsheetApp.getUi().alert(
@@ -154,7 +157,43 @@ function rebuildAttendanceSheet() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// 4. QR 링크 열 생성 (참고용 — 발송 없이 관리자 확인용)
+// 4. 기존 phone_last4 앞자리 0 복구 (1회 실행)
+// ═══════════════════════════════════════════════════════════════════════════
+/**
+ * 이미 저장된 출석명단의 phone_last4 값 중 3자리인 것을 4자리로 패딩
+ * ★ 지금 당장 1회 실행하세요
+ */
+function fixPhoneLast4() {
+  const ss    = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName(CONFIG.ATTENDANCE_SHEET);
+  if (!sheet) { SpreadsheetApp.getUi().alert('출석명단 시트 없음'); return; }
+
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) { SpreadsheetApp.getUi().alert('데이터 없음'); return; }
+
+  // D열 전체를 텍스트 형식으로 먼저 변경
+  const colD = sheet.getRange(2, 4, lastRow - 1, 1);
+  colD.setNumberFormat('@');
+
+  const values = colD.getValues();
+  let fixedCount = 0;
+
+  const fixed = values.map(([v]) => {
+    const s = v.toString().trim();
+    if (!s) return [''];
+    if (s.length < 4) {
+      fixedCount++;
+      return [s.padStart(4, '0')]; // '342' → '0342'
+    }
+    return [s];
+  });
+
+  colD.setValues(fixed);
+  SpreadsheetApp.getUi().alert(`완료! ${fixedCount}개 항목의 앞자리 0이 복구되었습니다.`);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 5. QR 링크 열 생성 (참고용 — 발송 없이 관리자 확인용)
 // ═══════════════════════════════════════════════════════════════════════════
 function generateQRLinks() {
   const ss    = SpreadsheetApp.getActiveSpreadsheet();
@@ -208,10 +247,12 @@ function syncAllOfflineAttendees_() {
   return added;
 }
 
-/** 전화번호에서 뒷자리 4자리 추출 (숫자만) */
+/** 전화번호에서 뒷자리 4자리 추출 — 항상 4자리 문자열로 반환 (앞자리 0 보존) */
 function extractLast4_(phone) {
   const digits = phone.replace(/\D/g, '');
-  return digits.length >= 4 ? digits.slice(-4) : digits;
+  if (digits.length === 0) return '';
+  const last4 = digits.slice(-4);
+  return last4.padStart(4, '0'); // 예: '342' → '0342'
 }
 
 function isDuplicate_(sheet, name, org) {

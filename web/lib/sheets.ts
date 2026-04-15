@@ -62,6 +62,13 @@ function getSheetsClient(): sheets_v4.Sheets {
   return google.sheets({ version: 'v4', auth: getAuth() });
 }
 
+// ── 전화번호 뒷자리 정규화 — 항상 4자리 문자열 ('342' → '0342') ───────────
+function padPhone4(raw: string | undefined): string {
+  const s = (raw ?? '').toString().trim();
+  if (!s) return '';
+  return s.padStart(4, '0');
+}
+
 // ── 행 → Attendee 변환 ────────────────────────────────────────────────────
 function rowToAttendee(row: string[], rowIndex: number): Attendee {
   return {
@@ -69,7 +76,7 @@ function rowToAttendee(row: string[], rowIndex: number): Attendee {
     rowId:       row[COL.ROW_ID]      ?? '',
     name:        row[COL.NAME]        ?? '',
     org:         row[COL.ORG]         ?? '',
-    phoneLast4:  row[COL.PHONE_LAST4] ?? '',
+    phoneLast4:  padPhone4(row[COL.PHONE_LAST4]),
     qrToken:     row[COL.QR_TOKEN]    ?? '',
     isAttended:  (row[COL.IS_ATTENDED] ?? '').toUpperCase() === 'TRUE',
     attendedAt:  row[COL.ATTENDED_AT] || null,
@@ -133,7 +140,7 @@ export async function lookupAttendee(
   const list = await getAllAttendees();
 
   const trimName   = name.trim();
-  const trimPhone4 = phoneLast4.trim();
+  const trimPhone4 = padPhone4(phoneLast4); // 사용자 입력도 4자리로 정규화
 
   // 1순위: 이름 + 전화번호 뒷자리 완전 일치
   if (trimPhone4) {
