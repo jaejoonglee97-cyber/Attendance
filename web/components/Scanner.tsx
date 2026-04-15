@@ -13,7 +13,6 @@ interface Props {
 }
 
 export default function Scanner({ onScan, active }: Props) {
-  const containerRef = useRef<HTMLDivElement>(null);
   const scannerRef = useRef<unknown>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -31,23 +30,23 @@ export default function Scanner({ onScan, active }: Props) {
   }, [active]);
 
   async function startScanner() {
-    if (!containerRef.current) return;
     setLoading(true);
     setError(null);
 
-    try {
-      // html5-qrcode는 브라우저 전용 라이브러리 — 동적 import
-      const { Html5Qrcode } = await import('html5-qrcode');
-      const scannerId = 'qr-scanner-container';
+    // 이전 잔여 DOM 정리
+    const container = document.getElementById('qr-scanner-container');
+    if (container) container.innerHTML = '';
 
-      const scanner = new Html5Qrcode(scannerId);
+    try {
+      const { Html5Qrcode } = await import('html5-qrcode');
+
+      const scanner = new Html5Qrcode('qr-scanner-container');
       scannerRef.current = scanner;
 
       await scanner.start(
         { facingMode: 'environment' },
         { fps: 10, qrbox: { width: 240, height: 240 } },
         (decodedText) => {
-          // 2초 쿨다운 — 연속 스캔 방지
           if (cooldownRef.current) return;
           if (decodedText === lastScannedRef.current) return;
 
@@ -55,21 +54,21 @@ export default function Scanner({ onScan, active }: Props) {
           cooldownRef.current = true;
           setTimeout(() => { cooldownRef.current = false; }, 2000);
 
-          // URL에서 token 파라미터 추출
           const token = extractToken(decodedText);
           if (token) onScan(token);
         },
-        undefined // 실패 콜백 (매 프레임 호출되어 무시)
+        undefined
       );
+
+      setLoading(false);
     } catch (err) {
+      setLoading(false);
       const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('permission') || msg.includes('NotAllowed')) {
+      if (msg.includes('permission') || msg.includes('NotAllowed') || msg.includes('NotFoundError')) {
         setError('카메라 접근 권한이 거부되었습니다. 브라우저 설정에서 카메라 권한을 허용해 주세요.');
       } else {
         setError(`카메라를 시작할 수 없습니다: ${msg}`);
       }
-    } finally {
-      setLoading(false);
     }
   }
 
@@ -77,55 +76,62 @@ export default function Scanner({ onScan, active }: Props) {
     const scanner = scannerRef.current as {
       isScanning?: boolean;
       stop?: () => Promise<void>;
+      clear?: () => void;
     } | null;
     if (scanner?.isScanning) {
       await scanner.stop?.().catch(() => {});
+      scanner.clear?.();
     }
     scannerRef.current = null;
+
+    // 잔여 DOM 정리
+    const container = document.getElementById('qr-scanner-container');
+    if (container) container.innerHTML = '';
   }
 
   function extractToken(text: string): string | null {
-    // QR 코드 내용이 URL이면 token 파라미터 추출
     try {
       const url = new URL(text);
       const token = url.searchParams.get('token');
       if (token) return token;
-    } catch {
-      // URL이 아닌 경우 — raw 토큰(UUID)으로 처리
-    }
-    // UUID v4 패턴 직접 매칭
+    } catch { /* URL 아님 */ }
+
     if (/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(text)) {
       return text;
     }
     return null;
   }
 
-  return (
-    <div className="w-full">
-      {loading && (
-        <div className="flex items-center justify-center h-64 bg-gray-100 rounded-xl">
-          <div className="text-center">
-            <div className="w-8 h-8 border-4 border-primary-600 border-t-transparent rounded-full animate-spin mx-auto mb-2" />
-            <p className="text-sm text-gray-500">카메라 시작 중...</p>
-          </div>
-        </div>
-      )}
+  // active가 false면 플레이스홀더만 표시
+  if (!active) {
+    return (
+      <div className="flex items-center justify-center h-48 bg-gray-100 rounded-xl text-gray-400 text-sm">
+        카메라 꺼짐
+      </div>
+    );
+  }
 
+  return (
+    <div className="w-full space-y-2">
       {error && (
         <div className="status-error">
           <p className="text-sm font-medium">{error}</p>
         </div>
       )}
 
-      {/* html5-qrcode가 이 div에 카메라 뷰를 마운트 */}
-      <div
-        id="qr-scanner-container"
-        ref={containerRef}
-        className={`rounded-xl overflow-hidden ${loading || error ? 'hidden' : ''}`}
-      />
+      {/* 컨테이너는 항상 DOM에 존재해야 html5-qrcode가 마운트 가능 */}
+      <div className="relative rounded-xl overflow-hidden">
+        {loading && (
+          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-gray-100 rounded-xl">
+            <div className="w-8 h-8 border-4 border-primary-600 border-t-transparent rounded-full animate-spin mb-2" />
+            <p className="text-sm text-gray-500">카메라 시작 중...</p>
+          </div>
+        )}
+        <div id="qr-scanner-container" className="rounded-xl overflow-hidden" />
+      </div>
 
-      {active && !loading && !error && (
-        <p className="text-center text-xs text-gray-400 mt-2">
+      {!loading && !error && (
+        <p className="text-center text-xs text-gray-400">
           QR 코드를 화면 중앙에 맞춰 비춰주세요
         </p>
       )}
