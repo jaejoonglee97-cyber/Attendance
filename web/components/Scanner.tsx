@@ -90,12 +90,24 @@ export default function Scanner({ onScan, active }: Props) {
   }
 
   function extractToken(text: string): string | null {
+    // 1) 절대 URL (https://...?token=UUID)
     try {
       const url = new URL(text);
       const token = url.searchParams.get('token');
       if (token) return token;
-    } catch { /* URL 아님 */ }
+    } catch { /* 절대 URL 아님 */ }
 
+    // 2) 상대 경로 (/attendee?token=UUID) — NEXT_PUBLIC_APP_URL 미설정 시
+    try {
+      const qmark = text.indexOf('?');
+      if (qmark !== -1) {
+        const params = new URLSearchParams(text.slice(qmark + 1));
+        const token = params.get('token');
+        if (token) return token;
+      }
+    } catch { /* 무시 */ }
+
+    // 3) UUID raw 값
     if (/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(text)) {
       return text;
     }
