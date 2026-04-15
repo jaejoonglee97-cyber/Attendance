@@ -178,7 +178,7 @@ export default function StaffPage() {
     const list: Array<{ qrToken: string; name: string; org: string; isAttended: boolean; attendedAt: string | null }> = JSON.parse(raw);
     const found = list.find((a) => a.qrToken === token);
     if (!found) return null;
-    return { name: found.name, org: found.org, isAttended: found.isAttended, attendedAt: found.attendedAt };
+    return { name: found.name, org: found.org, isAttended: found.isAttended, attendedAt: found.attendedAt ?? undefined };
   }
 
   // ── 재인쇄 ────────────────────────────────────────────────────────────────
