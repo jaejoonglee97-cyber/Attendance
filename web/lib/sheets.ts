@@ -9,7 +9,7 @@ import { google, sheets_v4 } from 'googleapis';
 import { getRedisClient } from './redis';
 
 const SHEET_ID = process.env.GOOGLE_SHEETS_ID!;
-const SHEET_NAME = process.env.GOOGLE_SHEET_NAME ?? 'Sheet1';
+const SHEET_NAME = process.env.GOOGLE_SHEET_NAME ?? '출석명단';
 const CACHE_TTL_MS = 5 * 60 * 1000; // 5분
 
 // Sheets 컬럼 매핑 (A=0, B=1, ...)
