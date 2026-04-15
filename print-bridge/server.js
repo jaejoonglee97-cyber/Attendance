@@ -85,37 +85,33 @@ app.post('/print', requireAuth, async (req, res) => {
   }
 });
 
-// ── 이름 길이에 따른 자동 글자 크기 선택 ─────────────────────────────────
-// 62mm 라벨(약 384dot) 기준 한 줄에 들어가는 한글 글자 수:
-//   2배폭+2배높이: ~5자   → 4자 이하 이름에 적용
-//   2배높이만:    ~10자   → 5~7자 이름에 적용
-//   보통 크기:    ~20자   → 8자 이상 (드문 케이스)
-function getNameSize(name) {
-  const len = name.length;
-  if (len <= 4) return 'xl';   // 2배폭 + 2배높이
-  if (len <= 7) return 'lg';   // 2배높이만
-  return 'md';                 // 보통 크기
+// ── 소속기관 길이에 따른 자동 글자 크기 선택 ─────────────────────────────
+// 62mm 라벨 기준 한 줄 최대 글자 수 (한글 기준):
+//   2배높이:  ~10자
+//   보통크기: ~20자
+// ※ 열전사 프린터는 '보통'보다 작은 크기를 지원하지 않음
+//    20자 초과 소속기관은 보통 크기로 2줄 자동 줄바꿈됨
+function getOrgSize(org) {
+  const len = org.replace(/[^\uAC00-\uD7A3\u3131-\u314E]/g, '').length || org.length;
+  if (len <= 8)  return 'lg';  // 2배높이 (짧은 소속은 크게)
+  return 'md';                 // 보통 크기 (긴 소속은 한 줄 or 자동 2줄)
 }
 
-function applyNameSize(printer, size) {
-  printer.bold(true);
-  if (size === 'xl') {
-    printer.setTextDoubleHeight();
-    printer.setTextDoubleWidth();
-  } else if (size === 'lg') {
+function applyOrgSize(printer, size) {
+  printer.bold(false);
+  if (size === 'lg') {
     printer.setTextDoubleHeight();
   } else {
     printer.setTextNormal();
-    printer.bold(true);
   }
 }
 
 // ── 콘솔 미리보기 ─────────────────────────────────────────────────────────
 function printPreview(name, org) {
-  const size   = getNameSize(name);
-  const sizeLabel = { xl: '2배폭+2배높이', lg: '2배높이', md: '보통크기' }[size];
-  const WIDTH  = 32;
-  const pad    = (str, w) => {
+  const orgSize   = getOrgSize(org);
+  const orgLabel  = { lg: '2배높이', md: '보통크기' }[orgSize];
+  const WIDTH     = 32;
+  const center    = (str, w) => {
     if (str.length >= w) return str;
     const sp = Math.floor((w - str.length) / 2);
     return ' '.repeat(sp) + str;
@@ -123,9 +119,9 @@ function printPreview(name, org) {
   const border = '─'.repeat(WIDTH);
 
   console.log(`\n  ┌${border}┐`);
-  console.log(`  │${pad(org, WIDTH)}│  ← 소속기관`);
+  console.log(`  │${center(org, WIDTH)}│  ← 소속기관 (${orgLabel})`);
   console.log(`  │${' '.repeat(WIDTH)}│`);
-  console.log(`  │${pad(`【 ${name} 】`, WIDTH)}│  ← 이름 (${sizeLabel})`);
+  console.log(`  │${center(`【 ${name} 】`, WIDTH)}│  ← 이름 (2배폭+2배높이 고정)`);
   console.log(`  └${border}┘\n`);
 }
 
@@ -154,16 +150,17 @@ async function printLabel(name, org) {
   // ── 명찰 레이아웃 ──────────────────────────────────────────────────────
   printer.alignCenter();
 
-  // 소속기관 (보통 크기)
-  printer.setTextNormal();
-  printer.bold(false);
+  // 소속기관 — 길이에 따라 자동 크기 조정
+  applyOrgSize(printer, getOrgSize(org));
   printer.println(org);
 
   // 여백
   printer.newLine();
 
-  // 이름 — 길이에 따라 자동 크기 조정
-  applyNameSize(printer, getNameSize(name));
+  // 이름 — 항상 2배폭+2배높이 (성명은 2~4자로 짧음)
+  printer.setTextDoubleHeight();
+  printer.setTextDoubleWidth();
+  printer.bold(true);
   printer.println(name);
 
   printer.cut();
@@ -181,15 +178,16 @@ app.listen(PORT, () => {
 │  프린터:  ${PRINTER_INTERFACE.padEnd(36)}│
 └─────────────────────────────────────────────┘
 
-명찰 레이아웃 미리보기 (이름 길이별 자동 조정):
+명찰 레이아웃 미리보기 (소속기관 길이별 자동 조정):
   ┌────────────────────────────────┐
-  │     시립중랑노인종합복지관       │  ← 소속기관 (보통 크기)
+  │       서울장애인종합복지관        │  ← 소속기관 8자 이하: 2배높이
   │                                │
-  │        【 홍길동 】              │  ← 이름 4자 이하: 2배폭+2배높이
+  │          【 홍길동 】            │  ← 이름: 2배폭+2배높이 고정
   └────────────────────────────────┘
   ┌────────────────────────────────┐
-  │        반포종합사회복지관         │
-  │  【 박청사랑이슬 】              │  ← 이름 5~7자: 2배높이
+  │  굿네이버스서울중남지부(방화2종합)  │  ← 소속기관 9자 이상: 보통크기
+  │                                │
+  │          【 홍길동 】            │  ← 이름: 2배폭+2배높이 고정
   └────────────────────────────────┘
 
 외부 노출:
