@@ -136,14 +136,14 @@ function makeLabelPDF(name, org, position) {
     // 소속기관 — 길이에 따라 폰트 크기 자동 조정 (자동 줄바꿈 포함)
     const orgSize = org.length <= 8 ? 22 : org.length <= 14 ? 18 : 15;
     doc.fillColor('black')
-       .font(FONT_REGULAR)
+       .font(FONT_BOLD)
        .fontSize(orgSize)
        .text(org, 0, H * 0.10, { width: W, align: 'center' });
 
     // 직책 (있을 때만)
     if (position) {
       const posY = Math.max(doc.y + 6, H * 0.38);
-      doc.font(FONT_REGULAR)
+      doc.font(FONT_BOLD)
          .fontSize(18)
          .text(position, 0, posY, { width: W, align: 'center' });
     }

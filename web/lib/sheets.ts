@@ -4,13 +4,13 @@
  * [출석명단 컬럼 구조 — Apps Script 와 동일해야 함]
  * A(0): row_id
  * B(1): name        이름
- * C(2): org         소속 기관
- * D(3): phone_last4 전화번호 뒷자리 4자리
- * E(4): qr_token    UUID 토큰
- * F(5): is_attended 출석 여부
- * G(6): attended_at 출석 처리 시각
- * H(7): printed     인쇄 완료 여부
- * I(8): position    직책 (선택 — 주요 내빈만 입력)
+ * C(2): position    직책 (선택 — 주요 내빈만 입력)
+ * D(3): org         소속 기관
+ * E(4): phone_last4 전화번호 뒷자리 4자리
+ * F(5): qr_token    UUID 토큰
+ * G(6): is_attended 출석 여부
+ * H(7): attended_at 출석 처리 시각
+ * I(8): printed     인쇄 완료 여부
  */
 
 import { google, sheets_v4 } from 'googleapis';
@@ -23,13 +23,13 @@ const CACHE_TTL_MS = 5 * 60 * 1000; // 5분
 const COL = {
   ROW_ID:      0, // A
   NAME:        1, // B
-  ORG:         2, // C
-  PHONE_LAST4: 3, // D
-  QR_TOKEN:    4, // E
-  IS_ATTENDED: 5, // F
-  ATTENDED_AT: 6, // G
-  PRINTED:     7, // H
-  POSITION:    8, // I (선택 — 주요 내빈만)
+  POSITION:    2, // C (선택 — 주요 내빈만)
+  ORG:         3, // D
+  PHONE_LAST4: 4, // E
+  QR_TOKEN:    5, // F
+  IS_ATTENDED: 6, // G
+  ATTENDED_AT: 7, // H
+  PRINTED:     8, // I
 } as const;
 
 export interface Attendee {
@@ -178,7 +178,7 @@ export async function markAttendance(token: string): Promise<Attendee | null> {
 
   await sheets.spreadsheets.values.update({
     spreadsheetId: SHEET_ID,
-    range: `${SHEET_NAME}!F${a.rowIndex}:G${a.rowIndex}`,
+    range: `${SHEET_NAME}!G${a.rowIndex}:H${a.rowIndex}`,
     valueInputOption: 'USER_ENTERED',
     requestBody: { values: [['TRUE', now]] },
   });
@@ -196,7 +196,7 @@ export async function markPrinted(token: string): Promise<void> {
   const sheets = getSheetsClient();
   await sheets.spreadsheets.values.update({
     spreadsheetId: SHEET_ID,
-    range: `${SHEET_NAME}!H${a.rowIndex}`,
+    range: `${SHEET_NAME}!I${a.rowIndex}`,
     valueInputOption: 'USER_ENTERED',
     requestBody: { values: [['TRUE']] },
   });
