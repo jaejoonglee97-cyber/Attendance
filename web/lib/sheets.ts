@@ -10,6 +10,7 @@
  * F(5): is_attended 출석 여부
  * G(6): attended_at 출석 처리 시각
  * H(7): printed     인쇄 완료 여부
+ * I(8): position    직책 (선택 — 주요 내빈만 입력)
  */
 
 import { google, sheets_v4 } from 'googleapis';
@@ -23,11 +24,12 @@ const COL = {
   ROW_ID:      0, // A
   NAME:        1, // B
   ORG:         2, // C
-  PHONE_LAST4: 3, // D ← 신규
+  PHONE_LAST4: 3, // D
   QR_TOKEN:    4, // E
   IS_ATTENDED: 5, // F
   ATTENDED_AT: 6, // G
   PRINTED:     7, // H
+  POSITION:    8, // I (선택 — 주요 내빈만)
 } as const;
 
 export interface Attendee {
@@ -40,6 +42,7 @@ export interface Attendee {
   isAttended:  boolean;
   attendedAt:  string | null;
   printed:     boolean;
+  position:    string;
 }
 
 // ── 인메모리 캐시 ──────────────────────────────────────────────────────────
@@ -81,6 +84,7 @@ function rowToAttendee(row: string[], rowIndex: number): Attendee {
     isAttended:  (row[COL.IS_ATTENDED] ?? '').toUpperCase() === 'TRUE',
     attendedAt:  row[COL.ATTENDED_AT] || null,
     printed:     (row[COL.PRINTED]    ?? '').toUpperCase() === 'TRUE',
+    position:    row[COL.POSITION]    ?? '',
   };
 }
 
@@ -89,7 +93,7 @@ async function fetchFromSheets(): Promise<Attendee[]> {
   const sheets = getSheetsClient();
   const response = await sheets.spreadsheets.values.get({
     spreadsheetId: SHEET_ID,
-    range: `${SHEET_NAME}!A2:H`, // 헤더(1행) 제외
+    range: `${SHEET_NAME}!A2:I`, // 헤더(1행) 제외
   });
 
   const rows = (response.data.values as string[][] | null) ?? [];

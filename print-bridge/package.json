@@ -1,7 +1,7 @@
 {
   "name": "attendance-print-bridge",
-  "version": "0.1.0",
-  "description": "로컬 명찰 인쇄 브리지 서버 — Brother QL / 열전사 프린터 연동",
+  "version": "0.2.0",
+  "description": "로컬 명찰 인쇄 브리지 서버 — XP-DT108B 라벨프린터 연동",
   "private": true,
   "type": "commonjs",
   "main": "server.js",
@@ -12,8 +12,9 @@
   "dependencies": {
     "express": "^4.19.2",
     "cors": "^2.8.5",
-    "node-thermal-printer": "^4.4.1",
-    "dotenv": "^16.4.5"
+    "dotenv": "^16.4.5",
+    "pdfkit": "^0.15.0",
+    "pdf-to-printer": "^5.2.2"
   },
   "engines": {
     "node": ">=18.0.0"

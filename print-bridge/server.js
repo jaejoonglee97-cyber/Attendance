@@ -1,7 +1,8 @@
 /**
  * Print Bridge Server
  * ─────────────────────────────────────────────────────────────────────────
- * Vercel(클라우드)에서 로컬 열전사 프린터로 인쇄 명령을 중계합니다.
+ * Vercel(클라우드)에서 로컬 XP-DT108B 라벨프린터로 인쇄 명령을 중계합니다.
+ * PDFKit으로 라벨 PDF 생성 → pdf-to-printer로 Windows 프린터에 전송
  *
  * 실행 방법:
  *   1. cp .env.example .env  →  .env 파일에 설정 입력
@@ -12,25 +13,38 @@
  *   ngrok:       npx ngrok http 3001
  *   Cloudflare:  cloudflared tunnel --url http://localhost:3001
  *
- * 명찰 레이아웃 (62mm × 29mm, DK-11209):
+ * 명찰 레이아웃 (80mm × 80mm):
  *   ┌──────────────────────────────┐
- *   │    시립중랑노인종합복지관      │  ← 소속기관 (보통 크기)
+ *   │    시립중랑노인종합복지관      │  ← 소속기관
  *   │                              │
- *   │         홍길동                │  ← 이름 (2배 크기·굵게)
+ *   │         홍길동                │  ← 이름 (크게·굵게)
  *   └──────────────────────────────┘
  * ─────────────────────────────────────────────────────────────────────────
  */
 
 require('dotenv').config();
 
-const express = require('express');
-const cors    = require('cors');
+const express      = require('express');
+const cors         = require('cors');
+const fs           = require('fs');
+const path         = require('path');
+const PDFDocument  = require('pdfkit');
+const printer      = require('pdf-to-printer');
 
-const PORT              = parseInt(process.env.PORT               ?? '3001',    10);
-const SECRET            = process.env.PRINT_BRIDGE_SECRET         ?? '';
-const DRY_RUN           = process.env.DRY_RUN                     === 'true';
-const PRINTER_INTERFACE = process.env.PRINTER_INTERFACE           ?? 'usb';
-const PRINTER_TYPE      = process.env.PRINTER_TYPE                ?? 'BROTHER';
+const PORT         = parseInt(process.env.PORT             ?? '3001', 10);
+const SECRET       = process.env.PRINT_BRIDGE_SECRET       ?? '';
+const DRY_RUN      = process.env.DRY_RUN                   === 'true';
+const PRINTER_NAME = process.env.PRINTER_NAME              ?? '';
+
+// 맑은 고딕 (Windows 기본 한글 폰트)
+const FONT_REGULAR = 'C:/Windows/Fonts/malgun.ttf';
+const FONT_BOLD    = 'C:/Windows/Fonts/malgunbd.ttf';
+const LABEL_PDF    = path.join(__dirname, 'label.pdf');
+
+// 80mm × 80mm → pt 변환 (1mm = 2.8346pt)
+const MM  = 2.8346;
+const W   = Math.round(80 * MM);
+const H   = Math.round(80 * MM);
 
 const app = express();
 app.use(express.json());
@@ -52,24 +66,22 @@ function requireAuth(req, res, next) {
 // ── GET /health ────────────────────────────────────────────────────────────
 app.get('/health', requireAuth, (req, res) => {
   res.json({
-    status: 'ok',
-    printerInterface: PRINTER_INTERFACE,
-    printerType: PRINTER_TYPE,
-    dryRun: DRY_RUN,
-    timestamp: new Date().toISOString(),
+    status:      'ok',
+    printerName: PRINTER_NAME || '(PRINTER_NAME 미설정)',
+    dryRun:      DRY_RUN,
+    timestamp:   new Date().toISOString(),
   });
 });
 
 // ── POST /print ────────────────────────────────────────────────────────────
 app.post('/print', requireAuth, async (req, res) => {
-  const { name, org } = req.body ?? {};
+  const { name, org, position } = req.body ?? {};
 
   if (!name || !org) {
     return res.status(400).json({ error: 'name, org 필드가 필요합니다.' });
   }
 
-  // 콘솔 미리보기 (DRY_RUN 여부와 무관하게 항상 출력)
-  printPreview(name, org);
+  printPreview(name, org, position);
 
   if (DRY_RUN) {
     console.log('  → DRY_RUN 모드 — 실제 인쇄 건너뜀\n');
@@ -77,7 +89,7 @@ app.post('/print', requireAuth, async (req, res) => {
   }
 
   try {
-    await printLabel(name, org);
+    await printLabel(name, org, position);
     res.json({ success: true });
   } catch (err) {
     console.error('[print] 오류:', err.message);
@@ -85,33 +97,10 @@ app.post('/print', requireAuth, async (req, res) => {
   }
 });
 
-// ── 소속기관 길이에 따른 자동 글자 크기 선택 ─────────────────────────────
-// 62mm 라벨 기준 한 줄 최대 글자 수 (한글 기준):
-//   2배높이:  ~10자
-//   보통크기: ~20자
-// ※ 열전사 프린터는 '보통'보다 작은 크기를 지원하지 않음
-//    20자 초과 소속기관은 보통 크기로 2줄 자동 줄바꿈됨
-function getOrgSize(org) {
-  const len = org.replace(/[^\uAC00-\uD7A3\u3131-\u314E]/g, '').length || org.length;
-  if (len <= 8)  return 'lg';  // 2배높이 (짧은 소속은 크게)
-  return 'md';                 // 보통 크기 (긴 소속은 한 줄 or 자동 2줄)
-}
-
-function applyOrgSize(printer, size) {
-  printer.bold(false);
-  if (size === 'lg') {
-    printer.setTextDoubleHeight();
-  } else {
-    printer.setTextNormal();
-  }
-}
-
 // ── 콘솔 미리보기 ─────────────────────────────────────────────────────────
-function printPreview(name, org) {
-  const orgSize   = getOrgSize(org);
-  const orgLabel  = { lg: '2배높이', md: '보통크기' }[orgSize];
-  const WIDTH     = 32;
-  const center    = (str, w) => {
+function printPreview(name, org, position) {
+  const WIDTH  = 32;
+  const center = (str, w) => {
     if (str.length >= w) return str;
     const sp = Math.floor((w - str.length) / 2);
     return ' '.repeat(sp) + str;
@@ -119,53 +108,54 @@ function printPreview(name, org) {
   const border = '─'.repeat(WIDTH);
 
   console.log(`\n  ┌${border}┐`);
-  console.log(`  │${center(org, WIDTH)}│  ← 소속기관 (${orgLabel})`);
+  console.log(`  │${center(org,  WIDTH)}│  ← 소속기관`);
+  if (position) {
+    console.log(`  │${center(position, WIDTH)}│  ← 직책`);
+  }
   console.log(`  │${' '.repeat(WIDTH)}│`);
-  console.log(`  │${center(`【 ${name} 】`, WIDTH)}│  ← 이름 (2배폭+2배높이 고정)`);
+  console.log(`  │${center(`【 ${name} 】`, WIDTH)}│  ← 이름`);
   console.log(`  └${border}┘\n`);
 }
 
-// ── 실제 인쇄 ─────────────────────────────────────────────────────────────
-async function printLabel(name, org) {
-  const { ThermalPrinter, PrinterTypes, CharacterSet } = require('node-thermal-printer');
+// ── PDF 라벨 생성 + 인쇄 ──────────────────────────────────────────────────
+async function printLabel(name, org, position) {
+  await makeLabelPDF(name, org, position);
+  const opts = { scale: 'noscale' };
+  if (PRINTER_NAME) opts.printer = PRINTER_NAME;
+  await printer.print(LABEL_PDF, opts);
+}
 
-  const typeMap = {
-    BROTHER:  PrinterTypes.BROTHER,
-    EPSON:    PrinterTypes.EPSON,
-    STAR:     PrinterTypes.STAR,
-    BIXOLON:  PrinterTypes.BIXOLON,
-  };
+function makeLabelPDF(name, org, position) {
+  return new Promise((resolve, reject) => {
+    const doc = new PDFDocument({ size: [W, H], margin: 0, autoFirstPage: true });
+    const out  = fs.createWriteStream(LABEL_PDF);
+    doc.pipe(out);
+    out.on('finish', resolve);
+    out.on('error',  reject);
 
-  const printer = new ThermalPrinter({
-    type: typeMap[PRINTER_TYPE] ?? PrinterTypes.BROTHER,
-    interface: PRINTER_INTERFACE,
-    characterSet: CharacterSet.PC949_Korean,
-    removeSpecialCharacters: false,
-    options: { timeout: 5000 },
+    // 소속기관 — 길이에 따라 폰트 크기 자동 조정 (자동 줄바꿈 포함)
+    const orgSize = org.length <= 8 ? 22 : org.length <= 14 ? 18 : 15;
+    doc.fillColor('black')
+       .font(FONT_REGULAR)
+       .fontSize(orgSize)
+       .text(org, 0, H * 0.10, { width: W, align: 'center' });
+
+    // 직책 (있을 때만)
+    if (position) {
+      const posY = Math.max(doc.y + 6, H * 0.38);
+      doc.font(FONT_REGULAR)
+         .fontSize(18)
+         .text(position, 0, posY, { width: W, align: 'center' });
+    }
+
+    // 이름
+    const nameY = Math.max(doc.y + 8, position ? H * 0.56 : H * 0.48);
+    doc.font(FONT_BOLD)
+       .fontSize(38)
+       .text(name, 0, nameY, { width: W, align: 'center' });
+
+    doc.end();
   });
-
-  const connected = await printer.isPrinterConnected();
-  if (!connected) throw new Error('프린터에 연결할 수 없습니다.');
-
-  // ── 명찰 레이아웃 ──────────────────────────────────────────────────────
-  printer.alignCenter();
-
-  // 소속기관 — 길이에 따라 자동 크기 조정
-  applyOrgSize(printer, getOrgSize(org));
-  printer.println(org);
-
-  // 여백
-  printer.newLine();
-
-  // 이름 — 항상 2배폭+2배높이 (성명은 2~4자로 짧음)
-  printer.setTextDoubleHeight();
-  printer.setTextDoubleWidth();
-  printer.bold(true);
-  printer.println(name);
-
-  printer.cut();
-  await printer.execute();
-  printer.clear();
 }
 
 // ── 서버 시작 ─────────────────────────────────────────────────────────────
@@ -174,25 +164,9 @@ app.listen(PORT, () => {
 ┌─────────────────────────────────────────────┐
 │         Print Bridge 서버 시작               │
 │  주소:    http://localhost:${PORT}               │
-│  모드:    ${DRY_RUN ? 'DRY_RUN (미리보기만, 인쇄 안함)' : '실제 인쇄'}    │
-│  프린터:  ${PRINTER_INTERFACE.padEnd(36)}│
+│  모드:    ${DRY_RUN ? 'DRY_RUN (미리보기만)      ' : '실제 인쇄                 '}│
+│  프린터:  ${(PRINTER_NAME || '(PRINTER_NAME 미설정)').padEnd(36)}│
 └─────────────────────────────────────────────┘
-
-명찰 레이아웃 미리보기 (소속기관 길이별 자동 조정):
-  ┌────────────────────────────────┐
-  │       서울장애인종합복지관        │  ← 소속기관 8자 이하: 2배높이
-  │                                │
-  │          【 홍길동 】            │  ← 이름: 2배폭+2배높이 고정
-  └────────────────────────────────┘
-  ┌────────────────────────────────┐
-  │  굿네이버스서울중남지부(방화2종합)  │  ← 소속기관 9자 이상: 보통크기
-  │                                │
-  │          【 홍길동 】            │  ← 이름: 2배폭+2배높이 고정
-  └────────────────────────────────┘
-
-외부 노출:
-  ngrok:       npx ngrok http ${PORT}
-  Cloudflare:  cloudflared tunnel --url http://localhost:${PORT}
 `);
 });
 

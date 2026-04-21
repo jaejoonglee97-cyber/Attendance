@@ -11,6 +11,7 @@ import { verifyStaffToken } from '@/lib/auth';
 interface PrintData {
   name: string;
   org: string;
+  position?: string;
   token: string;
   timestamp: string;
 }
@@ -98,6 +99,7 @@ export async function POST(request: NextRequest) {
       const printResult = await triggerPrint({
         name: updated.name,
         org: updated.org,
+        position: updated.position || undefined,
         token,
         timestamp: updated.attendedAt!,
       });
@@ -115,6 +117,7 @@ export async function POST(request: NextRequest) {
       status: 'success',
       name: updated.name,
       org: updated.org,
+      position: updated.position || undefined,
       attendedAt: updated.attendedAt,
       printed,
       printError,
@@ -147,6 +150,7 @@ export async function PUT(request: NextRequest) {
   const printResult = await triggerPrint({
     name: attendee.name,
     org: attendee.org,
+    position: attendee.position || undefined,
     token,
     timestamp: attendee.attendedAt ?? new Date().toISOString(),
   });

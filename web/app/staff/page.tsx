@@ -11,7 +11,7 @@
  * 5. Print Bridge 상태 표시
  */
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import dynamic from 'next/dynamic';
 
 const Scanner = dynamic(() => import('@/components/Scanner'), {
@@ -39,6 +39,25 @@ interface ScanResult {
 const TOKEN_KEY = 'staff_auth_token';
 const OFFLINE_DB_KEY = 'offline_attendees';
 
+function extractToken(text: string): string | null {
+  try {
+    const url = new URL(text);
+    const token = url.searchParams.get('token');
+    if (token) return token;
+  } catch { /* 절대 URL 아님 */ }
+  try {
+    const qmark = text.indexOf('?');
+    if (qmark !== -1) {
+      const token = new URLSearchParams(text.slice(qmark + 1)).get('token');
+      if (token) return token;
+    }
+  } catch { /* 무시 */ }
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(text)) {
+    return text;
+  }
+  return null;
+}
+
 export default function StaffPage() {
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [pin, setPin] = useState('');
@@ -51,6 +70,15 @@ export default function StaffPage() {
 
   const [printBridgeStatus, setPrintBridgeStatus] = useState<'unknown' | 'online' | 'offline'>('unknown');
   const [offlineSyncStatus, setOfflineSyncStatus] = useState<'idle' | 'syncing' | 'done' | 'error'>('idle');
+
+  const scanInputRef = useRef<HTMLInputElement>(null);
+
+  // 스캔 결과가 없을 때 스캐너 입력창에 자동 포커스
+  useEffect(() => {
+    if (!scanResult) {
+      setTimeout(() => scanInputRef.current?.focus(), 150);
+    }
+  }, [scanResult]);
 
   const eventName = typeof window !== 'undefined'
     ? (process.env.NEXT_PUBLIC_EVENT_NAME ?? '행사')
@@ -315,43 +343,30 @@ export default function StaffPage() {
           <div className="card space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="font-semibold text-gray-800">QR 코드 스캔</h2>
-              <button
-                onClick={() => setScannerActive((v) => !v)}
-                className={`text-sm font-medium px-3 py-1 rounded-lg transition-colors ${
-                  scannerActive
-                    ? 'bg-red-100 text-red-700 hover:bg-red-200'
-                    : 'bg-primary-100 text-primary-700 hover:bg-primary-200'
-                }`}
-              >
-                {scannerActive ? '카메라 끄기' : '카메라 켜기'}
-              </button>
+              <div className="flex items-center gap-1.5 text-xs bg-green-50 text-green-700 px-2 py-1 rounded-full">
+                <span className="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse" />
+                스캐너 대기 중
+              </div>
             </div>
 
-            <Scanner onScan={handleScan} active={scannerActive} />
-          </div>
-        )}
-
-        {/* 수동 토큰 입력 (대체 수단) */}
-        {!scanResult && (
-          <details className="card">
-            <summary className="text-sm text-gray-500 cursor-pointer select-none">
-              수동 입력 (카메라 사용 불가 시)
-            </summary>
+            {/* 블루투스 스캐너 / 수동 입력 */}
             <form
-              className="mt-3 flex gap-2"
+              className="flex gap-2"
               onSubmit={(e) => {
                 e.preventDefault();
-                if (manualToken.trim()) {
-                  handleScan(manualToken.trim());
-                  setManualToken('');
-                }
+                const raw = manualToken.trim();
+                if (!raw) return;
+                const token = extractToken(raw) ?? raw;
+                handleScan(token);
+                setManualToken('');
               }}
             >
               <input
+                ref={scanInputRef}
                 type="text"
                 value={manualToken}
                 onChange={(e) => setManualToken(e.target.value)}
-                placeholder="QR 토큰 (UUID) 입력"
+                placeholder="스캐너로 QR 코드를 읽어주세요"
                 className="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500"
               />
               <button
@@ -361,7 +376,23 @@ export default function StaffPage() {
                 확인
               </button>
             </form>
-          </details>
+
+            {/* 카메라 토글 */}
+            <div className="border-t pt-3">
+              <button
+                onClick={() => setScannerActive((v) => !v)}
+                className={`text-sm font-medium px-3 py-1 rounded-lg transition-colors ${
+                  scannerActive
+                    ? 'bg-red-100 text-red-700 hover:bg-red-200'
+                    : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+                }`}
+              >
+                {scannerActive ? '카메라 끄기' : '카메라도 사용하기'}
+              </button>
+            </div>
+
+            {scannerActive && <Scanner onScan={handleScan} active={scannerActive} />}
+          </div>
         )}
 
         {/* 새로고침 버튼 */}
