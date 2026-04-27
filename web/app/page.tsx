@@ -262,8 +262,15 @@ export default function HomePage() {
         )}
       </div>
 
-      {/* 하단 스태프 링크 */}
-      <div className="text-center pb-6">
+      {/* 하단 링크 */}
+      <div className="text-center pb-6 flex items-center justify-center gap-4">
+        <Link
+          href="/guide"
+          className="text-xs text-gray-400 hover:text-gray-600 transition-colors"
+        >
+          이용 안내
+        </Link>
+        <span className="text-gray-200">|</span>
         <Link
           href="/staff"
           className="text-xs text-gray-300 hover:text-gray-500 transition-colors"
