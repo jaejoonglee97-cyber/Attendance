@@ -42,13 +42,14 @@ const OFFLINE_DB_KEY = 'offline_attendees';
 function extractToken(text: string): string | null {
   try {
     const url = new URL(text);
-    const token = url.searchParams.get('token');
+    const token = url.searchParams.get('token') || url.searchParams.get('TOKEN');
     if (token) return token;
   } catch { /* 절대 URL 아님 */ }
   try {
     const qmark = text.indexOf('?');
     if (qmark !== -1) {
-      const token = new URLSearchParams(text.slice(qmark + 1)).get('token');
+      const params = new URLSearchParams(text.slice(qmark + 1));
+      const token = params.get('token') || params.get('TOKEN');
       if (token) return token;
     }
   } catch { /* 무시 */ }
@@ -80,9 +81,7 @@ export default function StaffPage() {
     }
   }, [scanResult]);
 
-  const eventName = typeof window !== 'undefined'
-    ? (process.env.NEXT_PUBLIC_EVENT_NAME ?? '행사')
-    : '행사';
+  const eventName = process.env.NEXT_PUBLIC_EVENT_NAME || '행사';
 
   // ── 인증 토큰 복원 ─────────────────────────────────────────────────────────
   useEffect(() => {
@@ -139,6 +138,10 @@ export default function StaffPage() {
       const res = await fetch('/api/print', {
         headers: { Authorization: `Bearer ${authToken}` },
       });
+      if (res.status === 401) {
+        handleLogout();
+        return;
+      }
       const data = await res.json();
       setPrintBridgeStatus(data.online ? 'online' : 'offline');
     } catch {
@@ -153,6 +156,10 @@ export default function StaffPage() {
       const res = await fetch('/api/attendees/all', {
         headers: { Authorization: `Bearer ${authToken}` },
       });
+      if (res.status === 401) {
+        handleLogout();
+        return;
+      }
       if (!res.ok) throw new Error('API 오류');
       const data = await res.json();
       localStorage.setItem(OFFLINE_DB_KEY, JSON.stringify(data));
@@ -354,20 +361,21 @@ export default function StaffPage() {
               className="flex gap-2"
               onSubmit={(e) => {
                 e.preventDefault();
-                const raw = manualToken.trim();
+                const raw = (scanInputRef.current?.value ?? manualToken).trim();
                 if (!raw) return;
                 const token = extractToken(raw) ?? raw;
                 handleScan(token);
                 setManualToken('');
+                if (scanInputRef.current) scanInputRef.current.value = '';
               }}
             >
               <input
                 ref={scanInputRef}
-                type="text"
+                type="password"
                 value={manualToken}
                 onChange={(e) => setManualToken(e.target.value)}
-                placeholder="스캐너로 QR 코드를 읽어주세요"
-                className="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500"
+                placeholder="스캐너로 읽어주세요 (영문 자판 권장)"
+                className="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500 font-mono tracking-widest"
               />
               <button
                 type="submit"
