@@ -31,8 +31,6 @@ function AttendeePage() {
   const [loading, setLoading] = useState(true);
   const [fromCache, setFromCache] = useState(false);
 
-  const eventName = process.env.NEXT_PUBLIC_EVENT_NAME ?? '행사';
-
   useEffect(() => {
     if (!token) {
       setError('유효하지 않은 링크입니다.\n등록 완료 이메일의 링크를 다시 확인해 주세요.');
@@ -114,7 +112,7 @@ function AttendeePage() {
       <div className="w-full max-w-sm">
         <div className="text-center mb-6">
           <div className="inline-block bg-primary-800 text-white text-xs font-medium px-3 py-1 rounded-full mb-2">
-            {eventName}
+            서울특별시사회복지사협회
           </div>
           <h1 className="text-xl font-bold text-gray-900">입장 QR 코드</h1>
         </div>

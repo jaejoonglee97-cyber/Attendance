@@ -23,7 +23,7 @@ const CACHE_TTL_MS = 5 * 60 * 1000; // 5분
 const COL = {
   ROW_ID:      0, // A
   NAME:        1, // B
-  POSITION:    2, // C (선택 — 주요 내빈만)
+  POSITION:    2, // C
   ORG:         3, // D
   PHONE_LAST4: 4, // E
   QR_TOKEN:    5, // F
@@ -72,19 +72,18 @@ function padPhone4(raw: string | undefined): string {
   return s.padStart(4, '0');
 }
 
-// ── 행 → Attendee 변환 ────────────────────────────────────────────────────
 function rowToAttendee(row: string[], rowIndex: number): Attendee {
   return {
     rowIndex,
     rowId:       row[COL.ROW_ID]      ?? '',
     name:        row[COL.NAME]        ?? '',
+    position:    row[COL.POSITION]    ?? '',
     org:         row[COL.ORG]         ?? '',
     phoneLast4:  padPhone4(row[COL.PHONE_LAST4]),
     qrToken:     row[COL.QR_TOKEN]    ?? '',
     isAttended:  (row[COL.IS_ATTENDED] ?? '').toUpperCase() === 'TRUE',
     attendedAt:  row[COL.ATTENDED_AT] || null,
     printed:     (row[COL.PRINTED]    ?? '').toUpperCase() === 'TRUE',
-    position:    row[COL.POSITION]    ?? '',
   };
 }
 
@@ -137,34 +136,40 @@ export async function getAttendeeByToken(token: string): Promise<Attendee | null
 }
 
 // ── 이름 + 전화번호 뒷자리로 조회 (현장 셀프 조회용) ──────────────────────
+// 이름 비교용 정규화 — 모든 공백 제거 ('홍 길동' → '홍길동')
+function normName(raw: string): string {
+  return raw.replace(/\s+/g, '');
+}
+
+export type LookupResult =
+  | { status: 'found'; attendee: Attendee }
+  | { status: 'need_phone4' }   // 동명이인 존재 — 전화번호 뒷자리 필요
+  | { status: 'not_found' };
+
 export async function lookupAttendee(
   name: string,
   phoneLast4: string,
-): Promise<Attendee | null> {
+): Promise<LookupResult> {
   const list = await getAllAttendees();
 
-  const trimName   = name.trim();
+  const inputName  = normName(name);
   const trimPhone4 = padPhone4(phoneLast4); // 사용자 입력도 4자리로 정규화
+
+  // 이름 일치 (공백 무시)
+  const byName = list.filter(a => normName(a.name) === inputName);
+  if (byName.length === 0) return { status: 'not_found' };
 
   // 1순위: 이름 + 전화번호 뒷자리 완전 일치
   if (trimPhone4) {
-    const exact = list.filter(
-      a => a.name === trimName && a.phoneLast4 === trimPhone4
-    );
-    if (exact.length > 0) return exact[0];
+    const exact = byName.filter(a => a.phoneLast4 === trimPhone4);
+    if (exact.length > 0) return { status: 'found', attendee: exact[0] };
   }
 
-  // 2순위: 이름만 일치 (전화번호 DB에 없는 경우 or 단독 등록)
-  const byName = list.filter(a => a.name === trimName);
-  if (byName.length === 1) return byName[0];
+  // 2순위: 이름 단독 등록 → 바로 반환
+  if (byName.length === 1) return { status: 'found', attendee: byName[0] };
 
-  // 3순위: 이름 중복 → 전화번호로 재시도
-  if (byName.length > 1 && trimPhone4) {
-    const byBoth = byName.filter(a => a.phoneLast4 === trimPhone4);
-    if (byBoth.length > 0) return byBoth[0];
-  }
-
-  return null;
+  // 3순위: 동명이인 — 전화번호 없이는 특정 불가
+  return { status: 'need_phone4' };
 }
 
 // ── 출석 처리 ─────────────────────────────────────────────────────────────

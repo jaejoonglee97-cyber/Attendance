@@ -2,17 +2,15 @@ import Link from 'next/link';
 
 export const metadata = { title: '이용 안내' };
 
-const eventName = process.env.NEXT_PUBLIC_EVENT_NAME ?? '행사';
-
 export default function GuidePage() {
   return (
     <main className="min-h-screen bg-gray-50">
       {/* 헤더 */}
       <div className="bg-primary-800 text-white text-center py-5 px-4">
-        <p className="text-xs font-medium text-primary-300 mb-1 tracking-widest uppercase">
-          이용 안내
+        <p className="text-xs font-medium text-primary-200 mb-1 tracking-widest">
+          서울특별시사회복지사협회
         </p>
-        <h1 className="text-xl font-bold">{eventName}</h1>
+        <h1 className="text-xl font-bold">출석라벨 시스템 이용 안내</h1>
       </div>
 
       <div className="max-w-lg mx-auto px-4 py-8 space-y-8">
@@ -78,6 +76,13 @@ export default function GuidePage() {
               <strong>주의.</strong> 명찰 인쇄는 반드시 <strong>localhost</strong> 주소로 접속해야 작동합니다.
               Vercel 배포 URL(attendance-…vercel.app)에서는 출석 처리만 됩니다.
             </div>
+            <Link
+              href="/guide/print"
+              className="flex items-center justify-between bg-primary-700 text-white rounded-xl px-4 py-3 hover:bg-primary-800 transition-colors"
+            >
+              <span className="text-sm font-semibold">🖨️ 명찰 출력 시스템 자세한 활용가이드 보기</span>
+              <span className="text-lg">›</span>
+            </Link>
           </div>
         </section>
 

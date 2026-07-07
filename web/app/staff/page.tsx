@@ -81,8 +81,6 @@ export default function StaffPage() {
     }
   }, [scanResult]);
 
-  const eventName = process.env.NEXT_PUBLIC_EVENT_NAME || '행사';
-
   // ── 인증 토큰 복원 ─────────────────────────────────────────────────────────
   useEffect(() => {
     const stored = localStorage.getItem(TOKEN_KEY);
@@ -243,7 +241,10 @@ export default function StaffPage() {
       <main className="min-h-screen flex items-center justify-center bg-primary-900 px-4">
         <div className="max-w-sm w-full">
           <div className="text-center mb-8">
-            <h1 className="text-2xl font-bold text-white mb-1">{eventName}</h1>
+            <p className="text-xs font-medium text-primary-300 mb-1 tracking-widest">
+              서울특별시사회복지사협회
+            </p>
+            <h1 className="text-2xl font-bold text-white mb-1">출석라벨 시스템</h1>
             <p className="text-primary-200 text-sm">스태프 전용</p>
           </div>
 
@@ -285,7 +286,7 @@ export default function StaffPage() {
       {/* 헤더 */}
       <header className="bg-primary-800 text-white px-4 py-3 flex items-center justify-between">
         <div>
-          <p className="font-bold">{eventName}</p>
+          <p className="font-bold">출석라벨 시스템</p>
           <p className="text-xs text-primary-200">스태프 콘솔</p>
         </div>
         <div className="flex items-center gap-3">

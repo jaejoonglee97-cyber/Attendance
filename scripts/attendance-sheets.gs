@@ -22,12 +22,13 @@
  * [출석명단 컬럼 구조 — web/lib/sheets.ts 와 동일]
  * A(0): row_id
  * B(1): name        이름
- * C(2): org         소속
- * D(3): phone_last4 전화번호 뒷자리 4자리
- * E(4): qr_token    UUID 토큰
- * F(5): is_attended 출석 여부
- * G(6): attended_at 출석 처리 시각
- * H(7): printed     인쇄 완료 여부
+ * C(2): position    직책 (선택 — 주요 내빈만 입력)
+ * D(3): org         소속 기관
+ * E(4): phone_last4 전화번호 뒷자리 4자리
+ * F(5): qr_token    UUID 토큰
+ * G(6): is_attended 출석 여부
+ * H(7): attended_at 출석 처리 시각
+ * I(8): printed     인쇄 완료 여부
  * ──────────────────────────────────────────────────────────────────────────
  */
 
@@ -53,7 +54,7 @@ const CONFIG = {
 
 // 출석명단 헤더
 const ATTENDANCE_HEADERS = [
-  'row_id', 'name', 'org', 'phone_last4',
+  'row_id', 'name', 'position', 'org', 'phone_last4',
   'qr_token', 'is_attended', 'attended_at', 'printed',
 ];
 
@@ -171,11 +172,11 @@ function fixPhoneLast4() {
   const lastRow = sheet.getLastRow();
   if (lastRow < 2) { SpreadsheetApp.getUi().alert('데이터 없음'); return; }
 
-  // D열 전체를 텍스트 형식으로 먼저 변경
-  const colD = sheet.getRange(2, 4, lastRow - 1, 1);
-  colD.setNumberFormat('@');
+  // E열 전체를 텍스트 형식으로 먼저 변경
+  const colE = sheet.getRange(2, 5, lastRow - 1, 1);
+  colE.setNumberFormat('@');
 
-  const values = colD.getValues();
+  const values = colE.getValues();
   let fixedCount = 0;
 
   const fixed = values.map(([v]) => {
@@ -188,7 +189,7 @@ function fixPhoneLast4() {
     return [s];
   });
 
-  colD.setValues(fixed);
+  colE.setValues(fixed);
   SpreadsheetApp.getUi().alert(`완료! ${fixedCount}개 항목의 앞자리 0이 복구되었습니다.`);
 }
 
@@ -203,12 +204,12 @@ function generateQRLinks() {
   const lastRow = sheet.getLastRow();
   if (lastRow < 2) { SpreadsheetApp.getUi().alert('참가자 없음'); return; }
 
-  sheet.getRange(1, 9).setValue('qr_link').setFontWeight('bold'); // I열
+  sheet.getRange(1, 10).setValue('qr_link').setFontWeight('bold'); // J열
 
-  const tokens = sheet.getRange(2, 5, lastRow - 1, 1).getValues(); // E열: qr_token
+  const tokens = sheet.getRange(2, 6, lastRow - 1, 1).getValues(); // F열: qr_token
   const links  = tokens.map(([t]) => [t ? `${CONFIG.APP_URL}/attendee?token=${t}` : '']);
 
-  sheet.getRange(2, 9, links.length, 1).setValues(links);
+  sheet.getRange(2, 10, links.length, 1).setValues(links);
   SpreadsheetApp.getUi().alert(`QR 링크 ${links.length}개 생성 완료 (I열)`);
 }
 
@@ -258,8 +259,8 @@ function extractLast4_(phone) {
 function isDuplicate_(sheet, name, org) {
   const last = sheet.getLastRow();
   if (last < 2) return false;
-  const data = sheet.getRange(2, 2, last - 1, 2).getValues(); // B, C
-  return data.some(([n, o]) => n === name && o === org);
+  const data = sheet.getRange(2, 2, last - 1, 3).getValues(); // B, C, D
+  return data.some(([n, p, o]) => n === name && o === org);
 }
 
 function addAttendee_(sheet, name, org, phone4) {
@@ -269,12 +270,13 @@ function addAttendee_(sheet, name, org, phone4) {
   sheet.appendRow([
     rowId,    // A: row_id
     name,     // B: name
-    org,      // C: org
-    phone4,   // D: phone_last4  ← 신규
-    token,    // E: qr_token
-    'FALSE',  // F: is_attended
-    '',       // G: attended_at
-    'FALSE',  // H: printed
+    '',       // C: position
+    org,      // D: org
+    phone4,   // E: phone_last4
+    token,    // F: qr_token
+    'FALSE',  // G: is_attended
+    '',       // H: attended_at
+    'FALSE',  // I: printed
   ]);
 
   return token;

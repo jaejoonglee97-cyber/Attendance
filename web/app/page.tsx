@@ -4,12 +4,17 @@
  * / — 참가자 셀프 조회 + QR 표시 통합 페이지
  *
  * 플로우:
- * 1. 이름 + 전화번호 뒷자리 4자리 입력
+ * 1. 이름 (+ 동명이인일 때만 전화번호 뒷자리) 입력
  * 2. /api/lookup 호출 → 본인 QR 토큰 반환
  * 3. QR 코드 화면에 표시 (스태프가 스캔)
+ *
+ * 편의 기능:
+ * - 한 번 조회하면 이 기기에 저장 → 다음엔 [바로 보기] 탭 한 번
+ * - 동명이인이면 전화번호 입력을 자동 안내 (409 needPhone4)
+ * - 오프라인이어도 저장된 QR 표시
  */
 
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import Link from 'next/link';
 import dynamic from 'next/dynamic';
 
@@ -27,18 +32,34 @@ interface FoundResult {
   isAttended: boolean;
 }
 
-const CACHE_PREFIX = 'lookup_cache_';
+const CACHE_PREFIX   = 'lookup_cache_';
+const LAST_LOOKUP_KEY = 'last_lookup';
 
 export default function HomePage() {
-  const [pageState, setPageState] = useState<PageState>('form');
-  const [name, setName]           = useState('');
-  const [phone4, setPhone4]       = useState('');
-  const [result, setResult]       = useState<FoundResult | null>(null);
-  const [errorMsg, setErrorMsg]   = useState('');
-  const canvasWrapRef             = useRef<HTMLDivElement>(null);
+  const [pageState, setPageState]   = useState<PageState>('form');
+  const [name, setName]             = useState('');
+  const [phone4, setPhone4]         = useState('');
+  const [result, setResult]         = useState<FoundResult | null>(null);
+  const [errorMsg, setErrorMsg]     = useState('');
+  const [needPhone4, setNeedPhone4] = useState(false);
+  const [lastResult, setLastResult] = useState<FoundResult | null>(null);
+  const canvasWrapRef               = useRef<HTMLDivElement>(null);
+  const phone4Ref                   = useRef<HTMLInputElement>(null);
 
-  const eventName = process.env.NEXT_PUBLIC_EVENT_NAME ?? '행사';
-  const appUrl    = process.env.NEXT_PUBLIC_APP_URL    ?? '';
+  const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? '';
+
+  // ── 지난 조회 복원 (탭 한 번으로 QR 재표시) ─────────────────────────────
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(LAST_LOOKUP_KEY);
+      if (raw) setLastResult(JSON.parse(raw));
+    } catch { /* 무시 */ }
+  }, []);
+
+  // 동명이인 안내가 뜨면 전화번호 입력창으로 자동 포커스
+  useEffect(() => {
+    if (needPhone4) phone4Ref.current?.focus();
+  }, [needPhone4]);
 
   // ── 조회 요청 ──────────────────────────────────────────────────────────
   async function handleLookup(e: React.FormEvent) {
@@ -55,20 +76,24 @@ export default function HomePage() {
       const data = await res.json();
 
       if (!res.ok) {
+        // 동명이인 — 전화번호 뒷자리 필요
+        if (res.status === 409 && data.needPhone4) {
+          setNeedPhone4(true);
+          setErrorMsg(data.error ?? '전화번호 뒷자리 4자리를 입력해 주세요.');
+          setPageState('form');
+          return;
+        }
         setErrorMsg(data.error ?? '찾을 수 없습니다.');
         setPageState('not_found');
         return;
       }
 
-      // localStorage 캐시 (오프라인 재접속용)
-      try {
-        localStorage.setItem(
-          CACHE_PREFIX + trimName,
-          JSON.stringify({ ...data, cachedAt: Date.now() })
-        );
-      } catch { /* 무시 */ }
+      // 이 기기에 저장 (오프라인·재방문용)
+      saveCache(trimName, data);
 
+      setNeedPhone4(false);
       setResult(data);
+      setLastResult(data);
       setPageState('found');
 
       // QR 이미지 캐시 (렌더링 직후)
@@ -85,6 +110,22 @@ export default function HomePage() {
         setPageState('error');
       }
     }
+  }
+
+  // ── 지난 QR 바로 보기 ─────────────────────────────────────────────────
+  function handleQuickShow() {
+    if (!lastResult) return;
+    setResult(lastResult);
+    setErrorMsg('');
+    setPageState('found');
+  }
+
+  function saveCache(n: string, data: FoundResult) {
+    try {
+      const payload = JSON.stringify({ ...data, cachedAt: Date.now() });
+      localStorage.setItem(CACHE_PREFIX + n, payload);
+      localStorage.setItem(LAST_LOOKUP_KEY, payload);
+    } catch { /* 무시 */ }
   }
 
   function loadCache(n: string): FoundResult | null {
@@ -106,6 +147,7 @@ export default function HomePage() {
     setPageState('form');
     setResult(null);
     setErrorMsg('');
+    setNeedPhone4(false);
     setPhone4('');
     // 이름은 유지 (수정 편의)
   }
@@ -118,11 +160,12 @@ export default function HomePage() {
   return (
     <main className="min-h-screen flex flex-col bg-white">
       {/* 헤더 배너 */}
-      <div className="bg-primary-800 text-white text-center py-5 px-4">
-        <p className="text-xs font-medium text-primary-300 mb-1 tracking-widest uppercase">
-          출석 확인
+      <div className="bg-primary-800 text-white text-center py-6 px-4">
+        <p className="text-xs font-medium text-primary-200 mb-1 tracking-widest">
+          서울특별시사회복지사협회
         </p>
-        <h1 className="text-xl font-bold leading-tight">{eventName}</h1>
+        <h1 className="text-2xl font-bold leading-tight">출석 확인</h1>
+        <p className="text-primary-200 text-sm mt-1">이름을 입력하면 입장 QR이 나옵니다</p>
       </div>
 
       <div className="flex-1 flex flex-col items-center justify-start px-4 py-8 max-w-sm mx-auto w-full">
@@ -130,12 +173,25 @@ export default function HomePage() {
         {/* ── 조회 폼 ──────────────────────────────────────────────────── */}
         {(pageState === 'form' || pageState === 'not_found' || pageState === 'error') && (
           <div className="w-full space-y-5">
-            <div className="text-center mb-2">
-              <p className="text-gray-600 text-sm">
-                아래 정보를 입력하면<br />
-                <strong className="text-gray-900">본인의 입장 QR 코드</strong>가 바로 나타납니다.
-              </p>
-            </div>
+
+            {/* 지난 QR 바로 보기 */}
+            {lastResult && (
+              <button
+                onClick={handleQuickShow}
+                className="w-full flex items-center justify-between bg-primary-50 border-2 border-primary-200
+                           rounded-2xl px-4 py-4 text-left hover:border-primary-400 transition-colors"
+              >
+                <div>
+                  <p className="text-xs text-primary-600 font-medium">지난번 조회한 QR이 있어요</p>
+                  <p className="text-lg font-bold text-primary-900 mt-0.5">
+                    {lastResult.name} <span className="text-sm font-normal text-primary-700">님</span>
+                  </p>
+                </div>
+                <span className="flex-shrink-0 bg-primary-700 text-white text-sm font-semibold px-4 py-2.5 rounded-xl">
+                  바로 보기
+                </span>
+              </button>
+            )}
 
             <form onSubmit={handleLookup} className="space-y-4">
               {/* 이름 */}
@@ -146,9 +202,9 @@ export default function HomePage() {
                 <input
                   type="text"
                   value={name}
-                  onChange={e => setName(e.target.value)}
+                  onChange={e => { setName(e.target.value); setNeedPhone4(false); }}
                   placeholder="예) 홍길동"
-                  className="w-full border-2 border-gray-200 rounded-xl px-4 py-3 text-lg
+                  className="w-full border-2 border-gray-200 rounded-xl px-4 py-4 text-lg
                              focus:border-primary-500 focus:outline-none transition-colors"
                   autoComplete="name"
                   autoFocus
@@ -159,9 +215,13 @@ export default function HomePage() {
               {/* 전화번호 뒷자리 */}
               <div>
                 <label className="block text-sm font-semibold text-gray-700 mb-1">
-                  전화번호 뒷자리 4자리 <span className="text-gray-400 font-normal">(선택)</span>
+                  전화번호 뒷자리 4자리{' '}
+                  {needPhone4
+                    ? <span className="text-red-500">*</span>
+                    : <span className="text-gray-400 font-normal">(선택)</span>}
                 </label>
                 <input
+                  ref={phone4Ref}
                   type="tel"
                   inputMode="numeric"
                   pattern="[0-9]{4}"
@@ -169,14 +229,26 @@ export default function HomePage() {
                   value={phone4}
                   onChange={e => setPhone4(e.target.value.replace(/\D/g, ''))}
                   placeholder="예) 1234"
-                  className="w-full border-2 border-gray-200 rounded-xl px-4 py-3 text-2xl
+                  required={needPhone4}
+                  className={`w-full border-2 rounded-xl px-4 py-4 text-2xl
                              tracking-[0.5em] text-center font-mono
-                             focus:border-primary-500 focus:outline-none transition-colors"
+                             focus:outline-none transition-colors ${
+                               needPhone4
+                                 ? 'border-amber-400 focus:border-amber-500 bg-amber-50'
+                                 : 'border-gray-200 focus:border-primary-500'
+                             }`}
                 />
                 <p className="text-xs text-gray-400 mt-1">
                   동명이인 구분에 사용됩니다.
                 </p>
               </div>
+
+              {/* 동명이인 안내 */}
+              {needPhone4 && (
+                <div className="status-warning">
+                  <p className="text-sm font-medium whitespace-pre-line">{errorMsg}</p>
+                </div>
+              )}
 
               {/* 오류 메시지 */}
               {(pageState === 'not_found' || pageState === 'error') && (
@@ -187,7 +259,7 @@ export default function HomePage() {
 
               <button
                 type="submit"
-                className="btn-primary w-full text-base py-4"
+                className="btn-primary w-full text-lg py-4"
               >
                 내 QR 코드 보기
               </button>
@@ -247,7 +319,7 @@ export default function HomePage() {
                 스태프에게 이 화면을 보여주세요
               </p>
               <p className="text-xs text-gray-400">
-                화면을 캡처해 두면 오프라인에서도 사용 가능합니다
+                화면 밝기를 높이면 더 잘 찍혀요 · 캡처해 두면 오프라인에서도 사용 가능
               </p>
             </div>
 
