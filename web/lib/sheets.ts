@@ -18,6 +18,9 @@ import { getRedisClient } from './redis';
 
 const SHEET_ID   = process.env.GOOGLE_SHEETS_ID!;
 const SHEET_NAME = process.env.GOOGLE_SHEET_NAME ?? '출석명단';
+// A1 표기법에서 공백·특수문자가 든 탭 이름은 작은따옴표로 감싸야 함
+// (예: "2026 하반기 워크숍" 같은 행사별 탭 이름을 쓸 때 필요)
+const QUOTED_SHEET_NAME = `'${SHEET_NAME.replace(/'/g, "''")}'`;
 const CACHE_TTL_MS = 5 * 60 * 1000; // 5분
 
 const COL = {
@@ -92,7 +95,7 @@ async function fetchFromSheets(): Promise<Attendee[]> {
   const sheets = getSheetsClient();
   const response = await sheets.spreadsheets.values.get({
     spreadsheetId: SHEET_ID,
-    range: `${SHEET_NAME}!A2:I`, // 헤더(1행) 제외
+    range: `${QUOTED_SHEET_NAME}!A2:I`, // 헤더(1행) 제외
   });
 
   const rows = (response.data.values as string[][] | null) ?? [];
@@ -183,7 +186,7 @@ export async function markAttendance(token: string): Promise<Attendee | null> {
 
   await sheets.spreadsheets.values.update({
     spreadsheetId: SHEET_ID,
-    range: `${SHEET_NAME}!G${a.rowIndex}:H${a.rowIndex}`,
+    range: `${QUOTED_SHEET_NAME}!G${a.rowIndex}:H${a.rowIndex}`,
     valueInputOption: 'USER_ENTERED',
     requestBody: { values: [['TRUE', now]] },
   });
@@ -201,7 +204,7 @@ export async function markPrinted(token: string): Promise<void> {
   const sheets = getSheetsClient();
   await sheets.spreadsheets.values.update({
     spreadsheetId: SHEET_ID,
-    range: `${SHEET_NAME}!I${a.rowIndex}`,
+    range: `${QUOTED_SHEET_NAME}!I${a.rowIndex}`,
     valueInputOption: 'USER_ENTERED',
     requestBody: { values: [['TRUE']] },
   });

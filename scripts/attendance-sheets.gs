@@ -1,283 +1,429 @@
 /**
- * 행사 출석 체크 시스템 — Google Apps Script
+ * 서울시사회복지사협회 출석라벨 시스템 — Google Apps Script
  * ──────────────────────────────────────────────────────────────────────────
  *
- * [설치 방법]
- * 1. Google Sheets → 확장 프로그램 → Apps Script
- * 2. 이 파일 전체를 붙여넣기 후 저장
- * 3. CONFIG 설정값 확인 및 수정
- * 4. setupAttendanceSheet() 함수를 1회 수동 실행 (기존 응답 일괄 처리)
- * 5. 트리거 설정: 시계 아이콘 → 트리거 추가
- *    → 함수: onFormSubmit / 이벤트: 스프레드시트 → 폼 제출 시
+ * [구조]
+ *   하나의 스프레드시트 파일 안에서 여러 행사를 관리합니다.
+ *   · 행사 워크시트(탭)      : 행사 하나당 탭 하나. 탭 이름 = 행사명.
+ *                             참가자 명단 + 출석/인쇄 기록이 여기 저장됩니다.
+ *   · 📊 데이터관리           : 드롭다운으로 행사를 선택하면 그 행사의
+ *                             참석률·참석자 명단을 보여주는 대시보드.
+ *   · 🎪 행사목록             : 모든 행사의 등록/출석/출석률이 한 줄씩 쌓이는
+ *                             요약 표. (데이터관리 드롭다운의 원본이기도 함)
  *
- * [설문지 응답 시트1 컬럼 구조]
- * A(0): 타임스탬프
- * B(1): 1. 참석자 성함
- * C(2): 2. 소속 기관/단체명
- * D(3): 3. 연락처 (휴대전화)
- * E(4): 5. 참가 유형을 선택해 주세요.
- * F(5): 6. [선택] 성과공유회 기대 부분
- * G(6): 7. 개인정보 수집 및 이용 동의
+ * [처음 한 번만]
+ *   1. 확장 프로그램 → Apps Script → 이 파일 전체 붙여넣기 → 저장
+ *   2. CONFIG.APP_URL 을 실제 배포 주소로 수정
+ *   3. 시트로 돌아가 새로고침 → 상단 "🎪 행사관리" 메뉴 확인
+ *   4. 🎪 행사관리 → "🛠️ 최초 설정" 1회 실행 → 관리 시트 2개 생성
  *
- * [출석명단 컬럼 구조 — web/lib/sheets.ts 와 동일]
- * A(0): row_id
- * B(1): name        이름
- * C(2): position    직책 (선택 — 주요 내빈만 입력)
- * D(3): org         소속 기관
- * E(4): phone_last4 전화번호 뒷자리 4자리
- * F(5): qr_token    UUID 토큰
- * G(6): is_attended 출석 여부
- * H(7): attended_at 출석 처리 시각
- * I(8): printed     인쇄 완료 여부
+ * [행사마다]
+ *   1. 🎪 행사관리 → "➕ 새 행사 만들기" → 행사명 입력 → 탭 자동 생성
+ *   2. 새 탭 B(이름)·C(직책)·D(소속)·E(전화번호) 칸에 명단 붙여넣기
+ *   3. 🎪 행사관리 → "🎫 QR 토큰 발급" → 나머지 칸(F~I) 일괄 채움
+ *   4. 웹앱 환경변수 GOOGLE_SHEET_NAME 을 이 행사 탭 이름으로 변경
+ *      (GOOGLE_SHEETS_ID 파일 ID는 그대로 둡니다)
+ *
+ * [행사 워크시트 컬럼 구조 — web/lib/sheets.ts 와 반드시 동일]
+ *   A(0): row_id       행 번호
+ *   B(1): name         이름          ← 필수, 붙여넣기
+ *   C(2): position     직책 (선택 — 주요 내빈만)
+ *   D(3): org          소속 기관      ← 필수, 붙여넣기
+ *   E(4): phone_last4  전화번호(뒷4자리) ← 붙여넣기 (전체 번호도 OK, 자동 정규화)
+ *   F(5): qr_token     UUID 토큰      ← 자동
+ *   G(6): is_attended  출석 여부      ← 자동
+ *   H(7): attended_at  출석 처리 시각  ← 자동
+ *   I(8): printed      인쇄 완료 여부  ← 자동
  * ──────────────────────────────────────────────────────────────────────────
  */
 
 // ═══════════════════════════════════════════════════════════════════════════
-// ★ 설정값 (환경에 맞게 수정)
+// ★ 설정값
 // ═══════════════════════════════════════════════════════════════════════════
 const CONFIG = {
-  FORM_SHEET:       '설문지 응답 시트1',
-  ATTENDANCE_SHEET: '출석명단',
-  APP_URL:          'https://your-app.vercel.app', // ← 배포 후 실제 URL 입력
+  APP_URL: 'https://your-app.vercel.app', // ← 배포 후 실제 URL 로 수정
 
-  // Form_Responses 컬럼 인덱스 (0-based)
-  COL: {
-    TIMESTAMP:  0,  // A
-    NAME:       1,  // B: 참석자 성함
-    ORG:        2,  // C: 소속 기관/단체명
-    PHONE:      3,  // D: 연락처 (휴대전화)
-    TYPE:       4,  // E: 참가 유형
-  },
+  // 관리용 시트 이름 (행사 탭으로 오인되지 않도록 이모지 포함)
+  DASHBOARD_SHEET: '📊 데이터관리',
+  OVERVIEW_SHEET:  '🎪 행사목록',
 
-  OFFLINE_KEYWORD: '오프라인 현장 참석',
+  // 협회 브랜드 색
+  BRAND:      '#008e90',
+  BRAND_DARK: '#00696b',
+
+  // 행사 데이터를 스캔할 최대 행 수 (150명 행사면 넉넉)
+  MAX_ROWS: 2000,
+
+  // (선택) 구글 폼 연동 시 응답 컬럼 인덱스 (0-based)
+  FORM_COL: { NAME: 1, ORG: 2, PHONE: 3 },
 };
 
-// 출석명단 헤더
+// 행사 워크시트 헤더
 const ATTENDANCE_HEADERS = [
   'row_id', 'name', 'position', 'org', 'phone_last4',
   'qr_token', 'is_attended', 'attended_at', 'printed',
 ];
 
+// 폼 트리거가 명단을 추가할 "현재 행사" 탭 이름을 저장하는 키
+const PROP_ACTIVE_EVENT = 'ACTIVE_EVENT';
+
 // ═══════════════════════════════════════════════════════════════════════════
-// 1. 최초 설정 (1회 수동 실행)
+// 메뉴
 // ═══════════════════════════════════════════════════════════════════════════
-function setupAttendanceSheet() {
+function onOpen() {
+  SpreadsheetApp.getUi()
+    .createMenu('🎪 행사관리')
+    .addItem('➕ 새 행사 만들기', 'createEventSheet')
+    .addItem('🎫 QR 토큰 발급 (현재 시트)', 'fillMissingTokens')
+    .addItem('🔗 QR 링크 생성 (현재 시트)', 'generateQRLinks')
+    .addSeparator()
+    .addItem('🔄 데이터관리 새로고침', 'refreshOverview')
+    .addItem('📌 이 시트를 폼 수집 대상으로 지정', 'setActiveEventToCurrent')
+    .addSeparator()
+    .addItem('🛠️ 최초 설정 (관리 시트 생성)', 'setupWorkbook')
+    .addToUi();
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 1. 최초 설정 — 데이터관리 + 행사목록 시트 생성
+// ═══════════════════════════════════════════════════════════════════════════
+function setupWorkbook() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  let sheet = ss.getSheetByName(CONFIG.ATTENDANCE_SHEET);
-
-  if (!sheet) {
-    sheet = ss.insertSheet(CONFIG.ATTENDANCE_SHEET);
-    Logger.log(`"${CONFIG.ATTENDANCE_SHEET}" 시트 생성`);
-  }
-
-  // 헤더 설정 (비어 있을 때만)
-  if (sheet.getLastRow() === 0) {
-    const headerRange = sheet.getRange(1, 1, 1, ATTENDANCE_HEADERS.length);
-    headerRange.setValues([ATTENDANCE_HEADERS])
-               .setFontWeight('bold')
-               .setBackground('#4a235a')
-               .setFontColor('#ffffff');
-    sheet.setFrozenRows(1);
-  }
-
-  // D열(phone_last4)을 텍스트 형식으로 지정 — 앞자리 0 보존
-  sheet.getRange('D:D').setNumberFormat('@');
-
-  const added = syncAllOfflineAttendees_();
+  ensureOverviewSheet_(ss);
+  ensureDashboardSheet_(ss);
+  refreshOverview();
   SpreadsheetApp.getUi().alert(
-    `설정 완료!\n오프라인 참가자 ${added}명이 출석명단에 등록되었습니다.`
+    '최초 설정 완료!\n\n' +
+    '· 📊 데이터관리 · 🎪 행사목록 시트가 준비되었습니다.\n' +
+    '· 이제 "➕ 새 행사 만들기"로 첫 행사를 추가하세요.'
   );
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// 2. 폼 제출 트리거
+// 2. 새 행사 만들기
 // ═══════════════════════════════════════════════════════════════════════════
-function onFormSubmit(e) {
-  try {
-    const row   = e.values;
-    const name  = (row[CONFIG.COL.NAME]  ?? '').trim();
-    const org   = (row[CONFIG.COL.ORG]   ?? '').trim();
-    const phone = (row[CONFIG.COL.PHONE] ?? '').trim();
-    const type  = (row[CONFIG.COL.TYPE]  ?? '').trim();
-
-    if (!type.includes(CONFIG.OFFLINE_KEYWORD)) {
-      Logger.log(`[SKIP] 온라인: ${name}`);
-      return;
-    }
-
-    const ss    = SpreadsheetApp.getActiveSpreadsheet();
-    const sheet = ss.getSheetByName(CONFIG.ATTENDANCE_SHEET);
-
-    if (!sheet) {
-      Logger.log('[ERROR] 출석명단 시트 없음');
-      return;
-    }
-
-    if (isDuplicate_(sheet, name, org)) {
-      Logger.log(`[SKIP] 중복: ${name}`);
-      return;
-    }
-
-    const phone4 = extractLast4_(phone);
-    const token  = addAttendee_(sheet, name, org, phone4);
-    Logger.log(`[OK] ${name} / ${org} / ${phone4} → ${token}`);
-
-  } catch (err) {
-    Logger.log(`[ERROR] onFormSubmit: ${err}`);
-  }
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-// 3. 수동 재동기화
-// ═══════════════════════════════════════════════════════════════════════════
-function manualSync() {
-  const added = syncAllOfflineAttendees_();
-  SpreadsheetApp.getUi().alert(`재동기화 완료: ${added}명 추가됨`);
-}
-
-function rebuildAttendanceSheet() {
+function createEventSheet() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
   const ui = SpreadsheetApp.getUi();
-  const res = ui.alert(
-    '⚠️ 주의',
-    '출석명단 전체를 초기화하고 재구축합니다.\n기존 출석/인쇄 기록이 모두 삭제됩니다.\n계속하시겠습니까?',
-    ui.ButtonSet.YES_NO
-  );
-  if (res !== ui.Button.YES) return;
 
-  const ss    = SpreadsheetApp.getActiveSpreadsheet();
-  const sheet = ss.getSheetByName(CONFIG.ATTENDANCE_SHEET);
-  if (sheet) {
-    sheet.clearContents();
-    const hr = sheet.getRange(1, 1, 1, ATTENDANCE_HEADERS.length);
-    hr.setValues([ATTENDANCE_HEADERS]).setFontWeight('bold')
-      .setBackground('#4a235a').setFontColor('#ffffff');
+  const res = ui.prompt(
+    '새 행사 만들기',
+    '행사명을 입력하세요. (이 이름이 탭 이름이 됩니다)\n예) 2026 하반기 워크숍',
+    ui.ButtonSet.OK_CANCEL
+  );
+  if (res.getSelectedButton() !== ui.Button.OK) return;
+
+  const name = res.getResponseText().trim();
+  if (!name) { ui.alert('행사명이 비어 있습니다.'); return; }
+
+  // 이름 검증
+  if (name === CONFIG.DASHBOARD_SHEET || name === CONFIG.OVERVIEW_SHEET) {
+    ui.alert('그 이름은 관리 시트 전용입니다. 다른 이름을 쓰세요.'); return;
+  }
+  if (name.indexOf("'") !== -1) {
+    ui.alert("행사명에 작은따옴표(')는 사용할 수 없습니다."); return;
+  }
+  if (ss.getSheetByName(name)) {
+    ui.alert('같은 이름의 탭이 이미 있습니다.'); return;
   }
 
-  const added = syncAllOfflineAttendees_();
-  ui.alert(`재구축 완료: ${added}명 등록됨`);
+  const sheet = ss.insertSheet(name);
+  applyEventHeaders_(sheet);
+
+  // 관리 시트가 없으면 함께 생성
+  ensureOverviewSheet_(ss);
+  ensureDashboardSheet_(ss);
+  refreshOverview();
+  setActiveEvent_(name);
+
+  // 데이터관리 드롭다운을 방금 만든 행사로 선택
+  const dash = ss.getSheetByName(CONFIG.DASHBOARD_SHEET);
+  if (dash) dash.getRange('C3').setValue(name);
+
+  sheet.activate();
+  ui.alert(
+    `"${name}" 행사 탭이 만들어졌습니다!\n\n` +
+    '다음 단계:\n' +
+    '1. B·C·D·E 칸에 참가자 명단을 붙여넣기\n' +
+    '2. 🎪 행사관리 → "🎫 QR 토큰 발급" 실행'
+  );
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// 4. 기존 phone_last4 앞자리 0 복구 (1회 실행)
+// 3. QR 토큰 일괄 발급 (현재 보고 있는 행사 시트 대상)
 // ═══════════════════════════════════════════════════════════════════════════
 /**
- * 이미 저장된 출석명단의 phone_last4 값 중 3자리인 것을 4자리로 패딩
- * ★ 지금 당장 1회 실행하세요
+ * 현재 활성 시트에서 B(이름)이 있고 F(qr_token)이 비어 있는 행을 찾아
+ * row_id · phone_last4 정규화 · qr_token · is_attended · printed 를 채웁니다.
+ * 이미 토큰이 있는 행은 건드리지 않으므로, 인원을 추가로 붙여넣고 다시 실행해도
+ * 안전합니다.
  */
-function fixPhoneLast4() {
+function fillMissingTokens() {
   const ss    = SpreadsheetApp.getActiveSpreadsheet();
-  const sheet = ss.getSheetByName(CONFIG.ATTENDANCE_SHEET);
-  if (!sheet) { SpreadsheetApp.getUi().alert('출석명단 시트 없음'); return; }
+  const sheet = ss.getActiveSheet();
+  const ui    = SpreadsheetApp.getUi();
+
+  if (!isEventSheet_(sheet)) {
+    ui.alert('행사 시트가 아닙니다.\n\n먼저 "➕ 새 행사 만들기"로 만든 행사 탭을 연 뒤 실행하세요.');
+    return;
+  }
 
   const lastRow = sheet.getLastRow();
-  if (lastRow < 2) { SpreadsheetApp.getUi().alert('데이터 없음'); return; }
+  if (lastRow < 2) { ui.alert('입력된 참가자가 없습니다.\nB·C·D·E 칸에 명단을 먼저 붙여넣으세요.'); return; }
 
-  // E열 전체를 텍스트 형식으로 먼저 변경
-  const colE = sheet.getRange(2, 5, lastRow - 1, 1);
-  colE.setNumberFormat('@');
+  const range = sheet.getRange(2, 1, lastRow - 1, ATTENDANCE_HEADERS.length); // A:I
+  const rows  = range.getValues();
+  let filled  = 0;
 
-  const values = colE.getValues();
-  let fixedCount = 0;
+  const updated = rows.map((row, i) => {
+    const name = (row[1] || '').toString().trim(); // B: name
+    if (!name) return row; // 빈 행
 
-  const fixed = values.map(([v]) => {
-    const s = v.toString().trim();
-    if (!s) return [''];
-    if (s.length < 4) {
-      fixedCount++;
-      return [s.padStart(4, '0')]; // '342' → '0342'
-    }
-    return [s];
+    const existingToken = (row[5] || '').toString().trim(); // F: qr_token
+    if (existingToken) return row; // 이미 발급됨
+
+    row[0] = i + 2;                                    // A: row_id
+    row[4] = extractLast4_((row[4] || '').toString()); // E: phone_last4 정규화
+    row[5] = Utilities.getUuid();                       // F: qr_token
+    row[6] = 'FALSE';                                   // G: is_attended
+    row[7] = '';                                        // H: attended_at
+    row[8] = 'FALSE';                                   // I: printed
+    filled++;
+    return row;
   });
 
-  colE.setValues(fixed);
-  SpreadsheetApp.getUi().alert(`완료! ${fixedCount}개 항목의 앞자리 0이 복구되었습니다.`);
+  sheet.getRange('E2:E' + lastRow).setNumberFormat('@'); // 앞자리 0 보존
+  range.setValues(updated);
+  refreshOverview();
+
+  ui.alert(`완료! ${filled}명에게 QR 토큰을 발급했습니다.`);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// 5. QR 링크 열 생성 (참고용 — 발송 없이 관리자 확인용)
+// 4. QR 링크 열 생성 (J열 — 개별 발송용)
 // ═══════════════════════════════════════════════════════════════════════════
 function generateQRLinks() {
   const ss    = SpreadsheetApp.getActiveSpreadsheet();
-  const sheet = ss.getSheetByName(CONFIG.ATTENDANCE_SHEET);
-  if (!sheet) { SpreadsheetApp.getUi().alert('출석명단 없음'); return; }
+  const sheet = ss.getActiveSheet();
+  const ui    = SpreadsheetApp.getUi();
+
+  if (!isEventSheet_(sheet)) { ui.alert('행사 시트에서 실행하세요.'); return; }
 
   const lastRow = sheet.getLastRow();
-  if (lastRow < 2) { SpreadsheetApp.getUi().alert('참가자 없음'); return; }
+  if (lastRow < 2) { ui.alert('참가자가 없습니다.'); return; }
 
-  sheet.getRange(1, 10).setValue('qr_link').setFontWeight('bold'); // J열
+  sheet.getRange(1, 10).setValue('qr_link').setFontWeight('bold'); // J1
 
-  const tokens = sheet.getRange(2, 6, lastRow - 1, 1).getValues(); // F열: qr_token
+  const tokens = sheet.getRange(2, 6, lastRow - 1, 1).getValues(); // F열
   const links  = tokens.map(([t]) => [t ? `${CONFIG.APP_URL}/attendee?token=${t}` : '']);
 
   sheet.getRange(2, 10, links.length, 1).setValues(links);
-  SpreadsheetApp.getUi().alert(`QR 링크 ${links.length}개 생성 완료 (I열)`);
+  ui.alert(`QR 링크 ${links.length}개 생성 완료 (J열)`);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 5. 데이터관리 새로고침 — 행사목록 재구축 + 드롭다운 갱신
+// ═══════════════════════════════════════════════════════════════════════════
+function refreshOverview() {
+  const ss       = SpreadsheetApp.getActiveSpreadsheet();
+  const overview = ensureOverviewSheet_(ss);
+  ensureDashboardSheet_(ss);
+
+  // 모든 행사 시트 수집 (탭 순서 유지)
+  const eventNames = ss.getSheets()
+    .filter(isEventSheet_)
+    .map(s => s.getName());
+
+  // 기존 데이터 영역 초기화 (헤더 1행 제외)
+  const maxClear = Math.max(overview.getMaxRows() - 1, 1);
+  overview.getRange(2, 1, maxClear, 6).clearContent();
+
+  // 행사별 요약 — 이름 + 통계 formula 한 줄씩
+  if (eventNames.length > 0) {
+    const values = eventNames.map((name, idx) => {
+      const r = idx + 2; // 실제 행 번호
+      const ref = col => `INDIRECT("'"&$A${r}&"'!${col}2:${col}${CONFIG.MAX_ROWS}")`;
+      return [
+        name,
+        `=IF($A${r}="","",COUNTA(${ref('B')}))`,                                   // 등록
+        `=IF($A${r}="","",SUMPRODUCT(--(UPPER(${ref('G')}&"")="TRUE")))`,          // 출석
+        `=IF($A${r}="","",IFERROR($C${r}/$B${r},0))`,                              // 출석률
+        `=IF($A${r}="","",$B${r}-$C${r})`,                                         // 미출석
+        `=IF($A${r}="","",SUMPRODUCT(--(UPPER(${ref('I')}&"")="TRUE")))`,          // 인쇄완료
+      ];
+    });
+    overview.getRange(2, 1, values.length, 6).setValues(values);
+    overview.getRange(2, 4, values.length, 1).setNumberFormat('0.0%'); // 출석률 %
+  }
+
+  applyDashboardValidation_(ss);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 6. 폼 수집 대상 지정 + 폼 트리거 (선택 기능)
+// ═══════════════════════════════════════════════════════════════════════════
+function setActiveEventToCurrent() {
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();
+  const ui = SpreadsheetApp.getUi();
+  if (!isEventSheet_(sheet)) { ui.alert('행사 시트에서 실행하세요.'); return; }
+  setActiveEvent_(sheet.getName());
+  ui.alert(`"${sheet.getName()}" 을(를) 폼 수집 대상으로 지정했습니다.\n이제 구글 폼 응답이 이 탭에 자동 추가됩니다.`);
+}
+
+/**
+ * 구글 폼 제출 트리거용. (트리거: 스프레드시트 → 폼 제출 시)
+ * "폼 수집 대상"으로 지정된 행사 탭에 신청자를 추가하고 QR을 발급합니다.
+ */
+function onFormSubmit(e) {
+  try {
+    const target = getActiveEvent_();
+    if (!target) { Logger.log('[SKIP] 폼 수집 대상 미지정'); return; }
+
+    const ss    = SpreadsheetApp.getActiveSpreadsheet();
+    const sheet = ss.getSheetByName(target);
+    if (!sheet || !isEventSheet_(sheet)) { Logger.log('[ERROR] 대상 시트 없음: ' + target); return; }
+
+    const row   = e.values || [];
+    const name  = (row[CONFIG.FORM_COL.NAME]  || '').toString().trim();
+    const org   = (row[CONFIG.FORM_COL.ORG]   || '').toString().trim();
+    const phone = (row[CONFIG.FORM_COL.PHONE] || '').toString().trim();
+    if (!name) return;
+    if (isDuplicate_(sheet, name, org)) { Logger.log('[SKIP] 중복: ' + name); return; }
+
+    addAttendee_(sheet, name, org, extractLast4_(phone));
+    refreshOverview();
+  } catch (err) {
+    Logger.log('[ERROR] onFormSubmit: ' + err);
+  }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
 // 내부 헬퍼
 // ═══════════════════════════════════════════════════════════════════════════
 
-function syncAllOfflineAttendees_() {
-  const ss        = SpreadsheetApp.getActiveSpreadsheet();
-  const formSheet = ss.getSheetByName(CONFIG.FORM_SHEET);
-  const attSheet  = ss.getSheetByName(CONFIG.ATTENDANCE_SHEET);
-
-  if (!formSheet || !attSheet) {
-    Logger.log('[ERROR] 시트 없음');
-    return 0;
-  }
-
-  const rows  = formSheet.getDataRange().getValues();
-  let added   = 0;
-
-  for (let i = 1; i < rows.length; i++) {
-    const row   = rows[i];
-    const name  = (row[CONFIG.COL.NAME]  ?? '').toString().trim();
-    const org   = (row[CONFIG.COL.ORG]   ?? '').toString().trim();
-    const phone = (row[CONFIG.COL.PHONE] ?? '').toString().trim();
-    const type  = (row[CONFIG.COL.TYPE]  ?? '').toString().trim();
-
-    if (!name || !type.includes(CONFIG.OFFLINE_KEYWORD)) continue;
-    if (isDuplicate_(attSheet, name, org)) continue;
-
-    const phone4 = extractLast4_(phone);
-    addAttendee_(attSheet, name, org, phone4);
-    added++;
-  }
-
-  return added;
+/** 행사 시트인지 판별 — 헤더 A1='row_id', B1='name' 이면 행사 시트 */
+function isEventSheet_(sheet) {
+  const name = sheet.getName();
+  if (name === CONFIG.DASHBOARD_SHEET || name === CONFIG.OVERVIEW_SHEET) return false;
+  if (name.indexOf('설문지 응답') === 0 || name.indexOf('Form Responses') === 0) return false;
+  if (sheet.getLastColumn() < 6 || sheet.getLastRow() < 1) return false;
+  const hdr = sheet.getRange(1, 1, 1, 2).getValues()[0];
+  return String(hdr[0]).trim() === 'row_id' && String(hdr[1]).trim() === 'name';
 }
 
-/** 전화번호에서 뒷자리 4자리 추출 — 항상 4자리 문자열로 반환 (앞자리 0 보존) */
+/** 행사 시트 헤더 + 서식 적용 */
+function applyEventHeaders_(sheet) {
+  const hr = sheet.getRange(1, 1, 1, ATTENDANCE_HEADERS.length);
+  hr.setValues([ATTENDANCE_HEADERS])
+    .setFontWeight('bold')
+    .setBackground(CONFIG.BRAND)
+    .setFontColor('#ffffff');
+  sheet.setFrozenRows(1);
+  sheet.getRange('E:E').setNumberFormat('@'); // phone_last4 앞자리 0 보존
+  sheet.setColumnWidth(6, 250); // qr_token 넓게
+}
+
+/** 🎪 행사목록 시트 확보 (없으면 생성) */
+function ensureOverviewSheet_(ss) {
+  let sheet = ss.getSheetByName(CONFIG.OVERVIEW_SHEET);
+  if (!sheet) sheet = ss.insertSheet(CONFIG.OVERVIEW_SHEET, 0);
+
+  const headers = ['행사명', '등록', '출석', '출석률', '미출석', '인쇄완료'];
+  const hr = sheet.getRange(1, 1, 1, headers.length);
+  hr.setValues([headers])
+    .setFontWeight('bold')
+    .setBackground(CONFIG.BRAND_DARK)
+    .setFontColor('#ffffff');
+  sheet.setFrozenRows(1);
+  sheet.setColumnWidth(1, 260);
+  return sheet;
+}
+
+/** 📊 데이터관리 시트 확보 (없으면 생성 + 레이아웃) */
+function ensureDashboardSheet_(ss) {
+  let sheet = ss.getSheetByName(CONFIG.DASHBOARD_SHEET);
+  const isNew = !sheet;
+  if (isNew) sheet = ss.insertSheet(CONFIG.DASHBOARD_SHEET, 0);
+
+  // 제목
+  sheet.getRange('A1').setValue('📊 행사 데이터 관리')
+    .setFontSize(16).setFontWeight('bold').setFontColor(CONFIG.BRAND_DARK);
+
+  // 드롭다운
+  sheet.getRange('A3').setValue('행사 선택 →').setFontWeight('bold');
+  sheet.getRange('C3').setBackground('#e6f6f6').setFontWeight('bold').setFontSize(12);
+
+  // 통계 라벨 + 수식
+  const N = CONFIG.MAX_ROWS;
+  const rows = [
+    ['A5', '등록 인원', 'C5', `=IF($C$3="","",COUNTA(INDIRECT("'"&$C$3&"'!B2:B${N}")))`],
+    ['A6', '출석 인원', 'C6', `=IF($C$3="","",SUMPRODUCT(--(UPPER(INDIRECT("'"&$C$3&"'!G2:G${N}")&"")="TRUE")))`],
+    ['A7', '출석률',   'C7', `=IF($C$3="","",IFERROR($C$6/$C$5,0))`],
+    ['A8', '명찰 인쇄', 'C8', `=IF($C$3="","",SUMPRODUCT(--(UPPER(INDIRECT("'"&$C$3&"'!I2:I${N}")&"")="TRUE")))`],
+  ];
+  rows.forEach(([lc, label, vc, formula]) => {
+    sheet.getRange(lc).setValue(label).setFontWeight('bold');
+    sheet.getRange(vc).setFormula(formula).setFontSize(12);
+  });
+  sheet.getRange('C7').setNumberFormat('0.0%');
+
+  // 참석자 명단 (출석자만: 이름 · 소속 · 출석시각)
+  sheet.getRange('A10').setValue('✅ 출석자 명단').setFontWeight('bold').setFontColor(CONFIG.BRAND_DARK);
+  sheet.getRange('A11:C11').setValues([['이름', '소속', '출석 시각']])
+    .setFontWeight('bold').setBackground('#e6f6f6');
+  const listFormula =
+    `=IF($C$3="","",IFERROR(` +
+    `FILTER({INDIRECT("'"&$C$3&"'!B2:B${N}"),INDIRECT("'"&$C$3&"'!D2:D${N}"),INDIRECT("'"&$C$3&"'!H2:H${N}")},` +
+    `UPPER(INDIRECT("'"&$C$3&"'!G2:G${N}")&"")="TRUE"),` +
+    `"아직 출석자가 없습니다."))`;
+  sheet.getRange('A12').setFormula(listFormula);
+
+  sheet.setColumnWidth(1, 180);
+  sheet.setColumnWidth(2, 160);
+  sheet.setColumnWidth(3, 200);
+
+  return sheet;
+}
+
+/** 데이터관리 드롭다운을 행사목록 A2:A 로 연결 */
+function applyDashboardValidation_(ss) {
+  const dash     = ss.getSheetByName(CONFIG.DASHBOARD_SHEET);
+  const overview = ss.getSheetByName(CONFIG.OVERVIEW_SHEET);
+  if (!dash || !overview) return;
+
+  const rule = SpreadsheetApp.newDataValidation()
+    .requireValueInRange(overview.getRange('A2:A' + CONFIG.MAX_ROWS), true)
+    .setAllowInvalid(false)
+    .build();
+  dash.getRange('C3').setDataValidation(rule);
+}
+
+function setActiveEvent_(name) {
+  PropertiesService.getDocumentProperties().setProperty(PROP_ACTIVE_EVENT, name);
+}
+function getActiveEvent_() {
+  return PropertiesService.getDocumentProperties().getProperty(PROP_ACTIVE_EVENT);
+}
+
+/** 전화번호에서 뒷자리 4자리 추출 — 항상 4자리 문자열 (앞자리 0 보존) */
 function extractLast4_(phone) {
   const digits = phone.replace(/\D/g, '');
   if (digits.length === 0) return '';
-  const last4 = digits.slice(-4);
-  return last4.padStart(4, '0'); // 예: '342' → '0342'
+  return digits.slice(-4).padStart(4, '0'); // '342' → '0342'
 }
 
 function isDuplicate_(sheet, name, org) {
   const last = sheet.getLastRow();
   if (last < 2) return false;
   const data = sheet.getRange(2, 2, last - 1, 3).getValues(); // B, C, D
-  return data.some(([n, p, o]) => n === name && o === org);
+  return data.some(([n, , o]) => n === name && o === org);
 }
 
 function addAttendee_(sheet, name, org, phone4) {
-  const rowId = sheet.getLastRow(); // 헤더 포함 행 번호
   const token = Utilities.getUuid();
-
+  const rowId = sheet.getLastRow(); // 헤더 포함 = 새 행 번호
   sheet.appendRow([
-    rowId,    // A: row_id
-    name,     // B: name
-    '',       // C: position
-    org,      // D: org
-    phone4,   // E: phone_last4
-    token,    // F: qr_token
-    'FALSE',  // G: is_attended
-    '',       // H: attended_at
-    'FALSE',  // I: printed
+    rowId, name, '', org, phone4, token, 'FALSE', '', 'FALSE',
   ]);
-
   return token;
 }

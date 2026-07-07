@@ -51,10 +51,15 @@ export default function PrintGuidePage() {
         <PartBanner num="1단계" title="관리자 · 하루 전에 준비하기" emoji="📋" color="bg-green-700" />
 
         <section className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
-          <SectionHeader emoji="📝" title="① 참가자 명단 입력" subtitle="Google Sheets에 이렇게" color="bg-green-600" textColor="text-green-100" />
+          <SectionHeader emoji="📝" title="① 행사 만들고 명단 입력" subtitle="Google Sheets에 이렇게" color="bg-green-600" textColor="text-green-100" />
           <div className="px-5 py-5 space-y-4">
+            <Callout tone="info" title="행사 하나 = 탭(워크시트) 하나">
+              구글 시트 상단 <b>🎪 행사관리 → ➕ 새 행사 만들기</b>를 누르고 행사명을 입력하면,
+              그 행사 전용 탭이 자동으로 만들어집니다. 다음 행사도 같은 파일에 탭만 추가하면 돼요.
+              지난 행사 탭들은 그대로 남아 기록이 됩니다.
+            </Callout>
             <p className="text-gray-600 text-sm">
-              구글 시트 <b>출석명단</b> 시트에 아래 순서대로 칸을 채웁니다. <b>이름</b>과 <b>소속기관</b>만 있으면 명찰이 나와요.
+              새로 만든 <b>행사 탭</b>에 아래 순서대로 칸을 채웁니다. <b>이름</b>과 <b>소속기관</b>만 있으면 명찰이 나와요.
             </p>
             <div className="overflow-x-auto">
               <table className="text-xs w-full border-collapse">
@@ -87,19 +92,40 @@ export default function PrintGuidePage() {
             </div>
             <Callout tone="info" title="꼭 기억하세요">
               <span className="bg-green-100 text-green-800 px-1.5 py-0.5 rounded font-semibold">초록색 칸(B 이름 · D 소속기관)</span>은 필수예요.
-              <b> F · G · H · I 칸은 시스템이 자동으로 채우니 손대지 마세요.</b>
+              <b> F · G · H · I 칸은 직접 입력하지 마세요</b> — 아래 두 방법 중 하나로 자동 채워집니다.
             </Callout>
             <Callout tone="tip" title="직책(C칸)은 선택">
               회장·관장 같은 <b>주요 내빈만</b> C칸에 직책을 적으세요.
               직책이 있으면 <b>소속 → 직책 → 이름</b> 3줄 명찰, 없으면 <b>소속 → 이름</b> 2줄 명찰이 나옵니다.
             </Callout>
-            <Callout tone="tip" title="구글 폼으로 신청받으면 자동!">
-              구글 폼 신청 응답은 Apps Script가 <b>출석명단에 자동으로 추가</b>하고 QR 토큰까지 만들어 줍니다.
-              직접 입력할 필요가 있는 건 현장 추가 인원 정도예요.
-            </Callout>
+
+            <p className="text-sm font-semibold text-gray-700 pt-1">명단을 채우는 두 가지 방법</p>
+
+            <div className="border-2 border-primary-200 rounded-xl px-4 py-3 space-y-1.5">
+              <p className="text-sm font-bold text-primary-800">✅ 이미 있는 명단을 붙여넣을 때</p>
+              <p className="text-sm text-gray-600 leading-relaxed">
+                엑셀·한글 명단이 있다면 <b>B(이름)·C(직책)·D(소속)·E(전화번호)</b> 칸에 통째로 붙여넣으세요.
+                전화번호는 전체 번호든 뒷자리 4자리든 상관없어요.
+                그런 다음 <b>🎪 행사관리 → 🎫 QR 토큰 발급</b>을 누르면 나머지 칸(F~I)이 한 번에 채워집니다.
+              </p>
+            </div>
+
+            <div className="border border-gray-200 rounded-xl px-4 py-3 space-y-1.5">
+              <p className="text-sm font-bold text-gray-700">📝 구글 폼으로 신청받을 때 (참고)</p>
+              <p className="text-sm text-gray-500 leading-relaxed">
+                구글 폼으로 신청받는다면 <b>🎪 행사관리 → 📌 이 시트를 폼 수집 대상으로 지정</b>을 한 번 눌러두세요.
+                이후 폼 제출마다 그 행사 탭에 <b>자동으로 추가</b>되고 QR 토큰까지 만들어집니다.
+              </p>
+            </div>
+
             <Callout tone="warn" title="동명이인 대비 (인원 많을수록 중요)">
-              150명쯤 되면 같은 이름이 있을 확률이 높아요. <b>E칸(전화 뒷4자리)을 꼭 채워두세요.</b>
+              150명쯤 되면 같은 이름이 있을 확률이 높아요. <b>E칸(전화번호)을 꼭 채워두세요.</b>
               동명이인 참가자는 조회할 때 전화번호 뒷자리를 함께 입력하게 됩니다.
+            </Callout>
+            <Callout tone="tip" title="현장에서 인원이 추가되면">
+              당일 접수 인원이 생기면 행사 탭에 이름·소속을 추가로 붙여넣고
+              <b>🎫 QR 토큰 발급</b>을 다시 누르세요.
+              이미 토큰이 있는 기존 참가자는 건드리지 않고, <b>새로 추가된 사람만</b> 채워줍니다.
             </Callout>
           </div>
         </section>
@@ -303,6 +329,32 @@ export default function PrintGuidePage() {
             <Faq q="'미등록 참가자'라고 떠요">
               명단(구글 시트)에 없는 사람이에요. 이름·전화번호를 확인하고, 관리자가 시트에 추가하면 잠시 뒤 다시 스캔됩니다.
             </Faq>
+          </div>
+        </section>
+
+        {/* ── 행사 결과 확인 (데이터관리 대시보드) ─────────── */}
+        <section className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
+          <SectionHeader emoji="📊" title="행사 결과·참석률 확인" subtitle="데이터관리 시트에서 한눈에" color="bg-green-700" textColor="text-green-200" />
+          <div className="px-5 py-5 space-y-4">
+            <p className="text-gray-600 text-sm leading-relaxed">
+              행사 중·후에 <b>몇 명이 왔는지, 누가 참석했는지</b>를 구글 시트에서 바로 볼 수 있어요.
+            </p>
+            <Step n={1} title="📊 데이터관리 탭을 엽니다">
+              구글 시트 아래쪽 탭 목록에서 <b>📊 데이터관리</b>를 클릭하세요.
+            </Step>
+            <Step n={2} title="위쪽 칸에서 행사명을 선택합니다">
+              &lsquo;행사 선택&rsquo; 옆 칸을 클릭하면 <b>드롭다운</b>이 열려요.
+              보고 싶은 행사를 고르면 아래 숫자가 그 행사 기준으로 바뀝니다.
+            </Step>
+            <Step n={3} title="등록·출석·출석률·참석자 명단이 자동 표시">
+              선택한 행사의 <b>등록 인원 · 출석 인원 · 출석률 · 명찰 인쇄 수</b>와
+              <b> 출석자 명단(이름·소속·출석 시각)</b>이 실시간으로 나옵니다.
+            </Step>
+            <Callout tone="tip" title="행사 이력이 쌓입니다">
+              <b>🎪 행사목록</b> 탭에는 지금까지 만든 모든 행사가 한 줄씩 쌓여
+              등록·출석·출석률을 나란히 비교할 수 있어요.
+              숫자가 안 맞아 보이면 <b>🎪 행사관리 → 🔄 데이터관리 새로고침</b>을 눌러주세요.
+            </Callout>
           </div>
         </section>
 
