@@ -59,9 +59,11 @@ const CONFIG = {
 };
 
 // 행사 워크시트 헤더
+// 화면에 보이는 한글 헤더. (웹앱은 헤더 글자가 아니라 "열 위치"로 읽으므로
+//  라벨은 자유롭게 바꿔도 됩니다. 단, 열 순서 A~I 는 절대 바꾸지 마세요.)
 const ATTENDANCE_HEADERS = [
-  'row_id', 'name', 'position', 'org', 'phone_last4',
-  'qr_token', 'is_attended', 'attended_at', 'printed',
+  '번호', '이름', '직책', '소속기관', '전화뒷자리',
+  'QR토큰', '출석여부', '출석시각', '인쇄여부',
 ];
 
 // 폼 트리거가 명단을 추가할 "현재 행사" 탭 이름을 저장하는 키
@@ -153,10 +155,12 @@ function createEventSheet() {
 // 3. QR 토큰 일괄 발급 (현재 보고 있는 행사 시트 대상)
 // ═══════════════════════════════════════════════════════════════════════════
 /**
- * 현재 활성 시트에서 B(이름)이 있고 F(qr_token)이 비어 있는 행을 찾아
- * row_id · phone_last4 정규화 · qr_token · is_attended · printed 를 채웁니다.
- * 이미 토큰이 있는 행은 건드리지 않으므로, 인원을 추가로 붙여넣고 다시 실행해도
- * 안전합니다.
+ * 현재 활성 시트에서:
+ *  · 이름이 있는 모든 행의 전화번호(E)를 항상 뒷 4자리로 정리
+ *    (전체 번호 '010-1234-7876' 를 붙여넣어도 '7876' 로 자동 변환)
+ *  · QR토큰(F)이 비어 있는 행에는 번호·토큰·출석여부·인쇄여부를 새로 발급
+ * 이미 토큰이 있는 행의 출석/인쇄 기록은 그대로 두므로, 인원을 추가로
+ * 붙여넣거나 전화번호를 다시 붙여넣고 실행해도 안전합니다.
  */
 function fillMissingTokens() {
   const ss    = SpreadsheetApp.getActiveSpreadsheet();
@@ -173,21 +177,27 @@ function fillMissingTokens() {
 
   const range = sheet.getRange(2, 1, lastRow - 1, ATTENDANCE_HEADERS.length); // A:I
   const rows  = range.getValues();
-  let filled  = 0;
+  let filled  = 0; // 새로 토큰 발급된 인원
+  let phones  = 0; // 전화번호가 정리된 건수
 
   const updated = rows.map((row, i) => {
-    const name = (row[1] || '').toString().trim(); // B: name
-    if (!name) return row; // 빈 행
+    const name = (row[1] || '').toString().trim(); // B: 이름
+    if (!name) return row; // 빈 행은 건너뜀
 
-    const existingToken = (row[5] || '').toString().trim(); // F: qr_token
-    if (existingToken) return row; // 이미 발급됨
+    // 전화번호는 항상 뒷 4자리로 정리 (전체 번호를 붙여넣어도 OK)
+    const rawPhone  = (row[4] || '').toString();
+    const cleaned   = extractLast4_(rawPhone);
+    if (cleaned !== rawPhone.trim()) phones++;
+    row[4] = cleaned;
 
-    row[0] = i + 2;                                    // A: row_id
-    row[4] = extractLast4_((row[4] || '').toString()); // E: phone_last4 정규화
-    row[5] = Utilities.getUuid();                       // F: qr_token
-    row[6] = 'FALSE';                                   // G: is_attended
-    row[7] = '';                                        // H: attended_at
-    row[8] = 'FALSE';                                   // I: printed
+    const existingToken = (row[5] || '').toString().trim(); // F: QR토큰
+    if (existingToken) return row; // 토큰은 이미 있으면 유지
+
+    row[0] = i + 2;                    // A: 번호
+    row[5] = Utilities.getUuid();      // F: QR토큰
+    row[6] = 'FALSE';                  // G: 출석여부
+    row[7] = '';                       // H: 출석시각
+    row[8] = 'FALSE';                  // I: 인쇄여부
     filled++;
     return row;
   });
@@ -196,7 +206,9 @@ function fillMissingTokens() {
   range.setValues(updated);
   refreshOverview();
 
-  ui.alert(`완료! ${filled}명에게 QR 토큰을 발급했습니다.`);
+  ui.alert(
+    `완료!\n· QR 토큰 발급: ${filled}명\n· 전화번호 뒷4자리 정리: ${phones}건`
+  );
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -301,14 +313,21 @@ function onFormSubmit(e) {
 // 내부 헬퍼
 // ═══════════════════════════════════════════════════════════════════════════
 
-/** 행사 시트인지 판별 — 헤더 A1='row_id', B1='name' 이면 행사 시트 */
+/**
+ * 행사 시트인지 판별 — 1행 A·B 칸을 표식으로 사용.
+ * 한글('번호','이름')·영어('row_id','name') 헤더를 모두 인식합니다.
+ */
 function isEventSheet_(sheet) {
   const name = sheet.getName();
   if (name === CONFIG.DASHBOARD_SHEET || name === CONFIG.OVERVIEW_SHEET) return false;
   if (name.indexOf('설문지 응답') === 0 || name.indexOf('Form Responses') === 0) return false;
   if (sheet.getLastColumn() < 6 || sheet.getLastRow() < 1) return false;
   const hdr = sheet.getRange(1, 1, 1, 2).getValues()[0];
-  return String(hdr[0]).trim() === 'row_id' && String(hdr[1]).trim() === 'name';
+  const a = String(hdr[0]).trim();
+  const b = String(hdr[1]).trim();
+  const okA = (a === '번호' || a === 'row_id');
+  const okB = (b === '이름' || b === 'name');
+  return okA && okB;
 }
 
 /** 행사 시트 헤더 + 서식 적용 */

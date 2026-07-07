@@ -73,9 +73,9 @@ export default function PrintGuidePage() {
                 <tbody>
                   <tr>
                     {[
-                      'row_id\n번호', 'name\n이름', 'position\n직책', 'org\n소속기관',
-                      'phone_last4\n전화뒷4자리', 'qr_token\n(자동)',
-                      'is_attended\n(자동)', 'attended_at\n(자동)', 'printed\n(자동)'
+                      '번호\n(자동)', '이름\n필수', '직책\n선택', '소속기관\n필수',
+                      '전화뒷자리\n권장', 'QR토큰\n(자동)',
+                      '출석여부\n(자동)', '출석시각\n(자동)', '인쇄여부\n(자동)'
                     ].map((cell, i) => (
                       <td
                         key={i}
