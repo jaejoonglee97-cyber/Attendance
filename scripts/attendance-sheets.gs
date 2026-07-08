@@ -55,7 +55,10 @@ const CONFIG = {
   MAX_ROWS: 2000,
 
   // (선택) 구글 폼 연동 시 응답 컬럼 인덱스 (0-based)
-  FORM_COL: { NAME: 1, ORG: 2, PHONE: 3 },
+  FORM_COL: { NAME: 1, ORG: 2, PHONE: 3, TYPE: 4 },
+  // 폼 응답 중 이 키워드가 포함된 "참가 유형"만 명단에 추가.
+  // 빈 문자열('')이면 모든 응답을 추가합니다. 예: '오프라인 현장 참석'
+  FORM_ONLY_TYPE: '',
 };
 
 // 행사 워크시트 헤더
@@ -76,6 +79,7 @@ function onOpen() {
   SpreadsheetApp.getUi()
     .createMenu('🎪 행사관리')
     .addItem('➕ 새 행사 만들기', 'createEventSheet')
+    .addItem('🙋 현장 참석자 등록 (현재 시트)', 'showManualAddPrompt')
     .addItem('🎫 QR 토큰 발급 (현재 시트)', 'fillMissingTokens')
     .addItem('🔗 QR 링크 생성 (현재 시트)', 'generateQRLinks')
     .addSeparator()
@@ -299,7 +303,14 @@ function onFormSubmit(e) {
     const name  = (row[CONFIG.FORM_COL.NAME]  || '').toString().trim();
     const org   = (row[CONFIG.FORM_COL.ORG]   || '').toString().trim();
     const phone = (row[CONFIG.FORM_COL.PHONE] || '').toString().trim();
+    const type  = (row[CONFIG.FORM_COL.TYPE]  || '').toString().trim();
     if (!name) return;
+
+    // 참가 유형 필터 (CONFIG.FORM_ONLY_TYPE 가 설정된 경우에만 적용)
+    if (CONFIG.FORM_ONLY_TYPE && type.indexOf(CONFIG.FORM_ONLY_TYPE) === -1) {
+      Logger.log('[SKIP] 유형 불일치: ' + type);
+      return;
+    }
     if (isDuplicate_(sheet, name, org)) { Logger.log('[SKIP] 중복: ' + name); return; }
 
     addAttendee_(sheet, name, org, extractLast4_(phone));
@@ -307,6 +318,67 @@ function onFormSubmit(e) {
   } catch (err) {
     Logger.log('[ERROR] onFormSubmit: ' + err);
   }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 7. 현장 참석자 수동 등록 (미리 신청 안 한 워크인 참가자)
+// ═══════════════════════════════════════════════════════════════════════════
+/**
+ * 현재 열려 있는 행사 탭에 워크인 참가자를 즉석 등록하고 QR 토큰을 발급합니다.
+ * 등록 후 안내된 QR 주소로 접속하면(또는 메인 페이지에서 이름 조회) 스태프가
+ * 스캔해 출석 처리 + 명찰 인쇄를 할 수 있습니다.
+ */
+function showManualAddPrompt() {
+  const ss    = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getActiveSheet();
+  const ui    = SpreadsheetApp.getUi();
+
+  if (!isEventSheet_(sheet)) {
+    ui.alert('행사 시트에서 실행하세요.\n\n현장 참석자를 추가할 행사 탭을 먼저 여세요.');
+    return;
+  }
+
+  // 1/4 이름 (필수)
+  const nameRes = ui.prompt('현장 등록 1/4 · 이름', '참석자 이름을 입력하세요. (필수)', ui.ButtonSet.OK_CANCEL);
+  if (nameRes.getSelectedButton() !== ui.Button.OK) return;
+  const name = nameRes.getResponseText().trim();
+  if (!name) { ui.alert('이름이 비어 있어 등록을 취소했습니다.'); return; }
+
+  // 2/4 소속
+  const orgRes = ui.prompt('현장 등록 2/4 · 소속', '소속 기관/단체를 입력하세요.', ui.ButtonSet.OK_CANCEL);
+  if (orgRes.getSelectedButton() !== ui.Button.OK) return;
+  const org = orgRes.getResponseText().trim();
+
+  // 3/4 직책 (선택 — 명찰에 인쇄됨)
+  const posRes = ui.prompt('현장 등록 3/4 · 직책(선택)', '직책이 있으면 입력하세요. (명찰에 인쇄됩니다)\n없으면 비워두고 확인을 누르세요.', ui.ButtonSet.OK_CANCEL);
+  if (posRes.getSelectedButton() !== ui.Button.OK) return;
+  const position = posRes.getResponseText().trim();
+
+  // 4/4 전화번호 (선택 — 동명이인 구분)
+  const phoneRes = ui.prompt('현장 등록 4/4 · 전화번호(선택)', '전화번호(전체 또는 뒷 4자리)를 입력하세요.\n동명이인 구분에 쓰입니다. 없으면 비워두고 확인.', ui.ButtonSet.OK_CANCEL);
+  if (phoneRes.getSelectedButton() !== ui.Button.OK) return;
+  const phone4 = extractLast4_(phoneRes.getResponseText().trim());
+
+  // 중복 확인
+  if (isDuplicate_(sheet, name, org)) {
+    const dup = ui.alert('중복 확인', `이미 "${name} / ${org}" 이(가) 명단에 있습니다.\n그래도 추가할까요?`, ui.ButtonSet.YES_NO);
+    if (dup !== ui.Button.YES) return;
+  }
+
+  const token = addAttendee_(sheet, name, org, phone4, position);
+  refreshOverview();
+
+  const link = `${CONFIG.APP_URL}/attendee?token=${token}`;
+  ui.alert(
+    '현장 등록 완료 ✅',
+    `"${sheet.getName()}" 명단에 추가되었습니다.\n\n` +
+    `· 이름: ${name}\n· 소속: ${org}` + (position ? `\n· 직책: ${position}` : '') + `\n\n` +
+    `[명찰 출력 방법]\n` +
+    `참석자 휴대폰에서 메인 페이지에 이름을 입력하면 QR이 나옵니다. ` +
+    `스태프가 그 QR을 스캔하면 출석 처리 + 명찰이 인쇄됩니다.\n\n` +
+    `직접 열 수 있는 QR 주소:\n${link}`,
+    ui.ButtonSet.OK
+  );
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -438,11 +510,12 @@ function isDuplicate_(sheet, name, org) {
   return data.some(([n, , o]) => n === name && o === org);
 }
 
-function addAttendee_(sheet, name, org, phone4) {
+function addAttendee_(sheet, name, org, phone4, position) {
   const token = Utilities.getUuid();
-  const rowId = sheet.getLastRow(); // 헤더 포함 = 새 행 번호
+  const rowId = sheet.getLastRow() + 1; // 새로 추가될 실제 행 번호
   sheet.appendRow([
-    rowId, name, '', org, phone4, token, 'FALSE', '', 'FALSE',
+    rowId, name, position || '', org, phone4, token, 'FALSE', '', 'FALSE',
   ]);
+  sheet.getRange(rowId, 5).setNumberFormat('@'); // 전화뒷자리 앞자리 0 보존
   return token;
 }
