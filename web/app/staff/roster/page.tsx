@@ -246,6 +246,7 @@ function RosterInner() {
         .issued { font-size: 13px; color: #4a5563; }
 
         @media print {
+          .no-print { display: none !important; }
           .screen-bg { background: #fff; padding: 0; }
           .paper { box-shadow: none; margin: 0; width: auto; padding: 0; }
           .roster thead { display: table-header-group; }
