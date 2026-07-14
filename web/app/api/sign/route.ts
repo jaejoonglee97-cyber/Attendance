@@ -53,8 +53,12 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: true });
   } catch (error) {
     console.error('[sign] 오류:', error);
+    // 진단용: 실제 원인을 응답에 포함 (원인 파악 후 제거 예정)
     return NextResponse.json(
-      { error: '서명 저장 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.' },
+      {
+        error: '서명 저장 중 오류가 발생했습니다.',
+        detail: error instanceof Error ? error.message : String(error),
+      },
       { status: 500 }
     );
   }

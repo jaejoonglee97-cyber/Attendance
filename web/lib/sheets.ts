@@ -337,13 +337,19 @@ export async function saveSignature(
   const drive = getDriveClient();
   const fileName = `${safeFileNamePart(a.name)}_${a.phoneLast4 || '0000'}_${token.slice(0, 8)}.png`;
 
-  const created = await drive.files.create({
-    requestBody: { name: fileName, parents: [SIGNATURE_FOLDER_ID] },
-    media: { mimeType: decoded.mime, body: Readable.from(decoded.buffer) },
-    fields: 'id',
-    supportsAllDrives: true,
-  });
-  const fileId = created.data.id ?? '';
+  let fileId = '';
+  try {
+    const created = await drive.files.create({
+      requestBody: { name: fileName, parents: [SIGNATURE_FOLDER_ID] },
+      media: { mimeType: decoded.mime, body: Readable.from(decoded.buffer) },
+      fields: 'id',
+      supportsAllDrives: true,
+    });
+    fileId = created.data.id ?? '';
+  } catch (err) {
+    console.error('[saveSignature] 드라이브 업로드 실패:', err);
+    throw new Error('DRIVE_UPLOAD: ' + (err instanceof Error ? err.message : String(err)));
+  }
 
   // 시트 K열에 파일 ID 기록
   const sheets = getSheetsClient();
