@@ -5,10 +5,11 @@
  *
  * 기능:
  * 1. PIN 로그인 (JWT 토큰 발급 → localStorage 저장)
- * 2. QR 스캔 → /api/scan 호출 → 결과 표시
- * 3. 오프라인 명단 사전 동기화 (IndexedDB)
- * 4. 재인쇄 버튼
- * 5. Print Bridge 상태 표시
+ * 2. 행사 선택 (오프라인 캐시 대상 지정용 — 온라인 스캔은 QR에 담긴 행사로 자동 처리)
+ * 3. QR 스캔 → /api/scan 호출 → 결과 표시
+ * 4. 오프라인 명단 사전 동기화
+ * 5. 재인쇄 버튼
+ * 6. Print Bridge 상태 표시
  */
 
 import { useState, useEffect, useCallback, useRef } from 'react';
@@ -34,27 +35,37 @@ interface ScanResult {
   printError?: string;
   error?: string;
   token?: string;
+  event?: string;
 }
 
 const TOKEN_KEY = 'staff_auth_token';
 const OFFLINE_DB_KEY = 'offline_attendees';
 
-function extractToken(text: string): string | null {
+/** 저장된 출석시각에서 시:분:초만 추출 (KST 'YYYY-MM-DD HH:mm:ss' 또는 구 ISO 대응) */
+function formatAttendedTime(v: string): string {
+  const m = v.match(/(\d{2}):(\d{2}):(\d{2})/);
+  return m ? `${m[1]}:${m[2]}:${m[3]}` : v;
+}
+const OFFLINE_DB_EVENT_KEY = 'offline_attendees_event';
+const SELECTED_EVENT_KEY = 'staff_selected_event';
+
+/** QR 스캔 텍스트(URL 또는 UUID)에서 token·event를 함께 추출 */
+function extractTokenAndEvent(text: string): { token: string; event?: string } | null {
   try {
     const url = new URL(text);
     const token = url.searchParams.get('token') || url.searchParams.get('TOKEN');
-    if (token) return token;
+    if (token) return { token, event: url.searchParams.get('event') || url.searchParams.get('EVENT') || undefined };
   } catch { /* 절대 URL 아님 */ }
   try {
     const qmark = text.indexOf('?');
     if (qmark !== -1) {
       const params = new URLSearchParams(text.slice(qmark + 1));
       const token = params.get('token') || params.get('TOKEN');
-      if (token) return token;
+      if (token) return { token, event: params.get('event') || params.get('EVENT') || undefined };
     }
   } catch { /* 무시 */ }
   if (/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(text)) {
-    return text;
+    return { token: text };
   }
   return null;
 }
@@ -64,6 +75,9 @@ export default function StaffPage() {
   const [pin, setPin] = useState('');
   const [pinError, setPinError] = useState('');
   const [pinLoading, setPinLoading] = useState(false);
+
+  const [events, setEvents] = useState<string[]>([]);
+  const [selectedEvent, setSelectedEvent] = useState('');
 
   const [scannerActive, setScannerActive] = useState(false);
   const [scanResult, setScanResult] = useState<ScanResult | null>(null);
@@ -91,8 +105,16 @@ export default function StaffPage() {
   useEffect(() => {
     if (!authToken) return;
     checkPrintBridge();
-    prefetchOfflineData();
+    fetchEvents();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authToken]);
+
+  // 행사 선택이 바뀔 때마다 그 행사 기준으로 오프라인 명단 재동기화
+  useEffect(() => {
+    if (!authToken || !selectedEvent) return;
+    prefetchOfflineData(selectedEvent);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authToken, selectedEvent]);
 
   // ── PIN 로그인 ─────────────────────────────────────────────────────────────
   async function handleLogin(e: React.FormEvent) {
@@ -130,6 +152,27 @@ export default function StaffPage() {
     setScanResult(null);
   }
 
+  // ── 행사 목록 로드 ─────────────────────────────────────────────────────────
+  async function fetchEvents() {
+    let storedPreference = '';
+    try { storedPreference = localStorage.getItem(SELECTED_EVENT_KEY) ?? ''; } catch { /* 무시 */ }
+
+    try {
+      const res = await fetch('/api/events', { headers: { Authorization: `Bearer ${authToken}` } });
+      const data = await res.json();
+      const list: string[] = res.ok ? (data.events ?? []) : [];
+      setEvents(list);
+      if (list.length > 0) {
+        setSelectedEvent(list.includes(storedPreference) ? storedPreference : list[0]);
+      }
+    } catch { /* 오프라인일 수 있음 — 이전 선택값 유지 */ }
+  }
+
+  function handleEventChange(value: string) {
+    setSelectedEvent(value);
+    try { localStorage.setItem(SELECTED_EVENT_KEY, value); } catch { /* 무시 */ }
+  }
+
   // ── Print Bridge 상태 확인 ─────────────────────────────────────────────────
   async function checkPrintBridge() {
     try {
@@ -147,11 +190,11 @@ export default function StaffPage() {
     }
   }
 
-  // ── 오프라인 명단 동기화 ───────────────────────────────────────────────────
-  async function prefetchOfflineData() {
+  // ── 오프라인 명단 동기화 (선택된 행사 기준) ─────────────────────────────────
+  async function prefetchOfflineData(event: string) {
     setOfflineSyncStatus('syncing');
     try {
-      const res = await fetch('/api/attendees/all', {
+      const res = await fetch(`/api/attendees/all?event=${encodeURIComponent(event)}`, {
         headers: { Authorization: `Bearer ${authToken}` },
       });
       if (res.status === 401) {
@@ -161,6 +204,7 @@ export default function StaffPage() {
       if (!res.ok) throw new Error('API 오류');
       const data = await res.json();
       localStorage.setItem(OFFLINE_DB_KEY, JSON.stringify(data));
+      localStorage.setItem(OFFLINE_DB_EVENT_KEY, event);
       localStorage.setItem(OFFLINE_DB_KEY + '_ts', Date.now().toString());
       setOfflineSyncStatus('done');
     } catch {
@@ -169,9 +213,16 @@ export default function StaffPage() {
   }
 
   // ── QR 스캔 처리 ──────────────────────────────────────────────────────────
-  const handleScan = useCallback(async (token: string) => {
+  const handleScan = useCallback(async (token: string, scannedEvent?: string) => {
+    const event = scannedEvent || selectedEvent;
+
+    if (!event) {
+      setScanResult({ status: 'error', token, error: '행사가 선택되지 않았습니다. 상단에서 행사를 선택해 주세요.' });
+      return;
+    }
+
     setScannerActive(false);
-    setScanResult({ status: 'loading', token });
+    setScanResult({ status: 'loading', token, event });
 
     try {
       const res = await fetch('/api/scan', {
@@ -180,7 +231,7 @@ export default function StaffPage() {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${authToken}`,
         },
-        body: JSON.stringify({ token }),
+        body: JSON.stringify({ token, event }),
       });
       const data = await res.json();
 
@@ -193,19 +244,22 @@ export default function StaffPage() {
         status: data.status ?? (res.ok ? 'success' : 'error'),
         ...data,
         token,
+        event,
       });
     } catch {
-      // 오프라인 폴백 — IndexedDB에서 조회
-      const offlineResult = lookupOffline(token);
+      // 오프라인 폴백 — 사전 동기화된 명단(선택된 행사 기준)에서 조회
+      const offlineResult = lookupOffline(token, event);
       setScanResult(
         offlineResult
-          ? { status: 'success', ...offlineResult, token, printError: '오프라인 모드 — 인쇄 불가' }
-          : { status: 'error', error: '네트워크 오류. 오프라인 캐시에도 없는 참가자입니다.', token }
+          ? { status: 'success', ...offlineResult, token, event, printError: '오프라인 모드 — 인쇄 불가' }
+          : { status: 'error', error: '네트워크 오류. 오프라인 캐시에도 없는 참가자입니다.', token, event }
       );
     }
-  }, [authToken]);
+  }, [authToken, selectedEvent]);
 
-  function lookupOffline(token: string) {
+  function lookupOffline(token: string, event: string) {
+    const cachedEvent = localStorage.getItem(OFFLINE_DB_EVENT_KEY);
+    if (cachedEvent !== event) return null; // 다른 행사로 동기화된 캐시는 사용하지 않음
     const raw = localStorage.getItem(OFFLINE_DB_KEY);
     if (!raw) return null;
     const list: Array<{ qrToken: string; name: string; org: string; isAttended: boolean; attendedAt: string | null }> = JSON.parse(raw);
@@ -216,7 +270,7 @@ export default function StaffPage() {
 
   // ── 재인쇄 ────────────────────────────────────────────────────────────────
   async function handleReprint() {
-    if (!scanResult?.token) return;
+    if (!scanResult?.token || !scanResult?.event) return;
     try {
       const res = await fetch('/api/scan', {
         method: 'PUT',
@@ -224,7 +278,7 @@ export default function StaffPage() {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${authToken}`,
         },
-        body: JSON.stringify({ token: scanResult.token }),
+        body: JSON.stringify({ token: scanResult.token, event: scanResult.event }),
       });
       const data = await res.json();
       setScanResult((prev) => prev ? { ...prev, printed: data.success, printError: data.error } : prev);
@@ -310,6 +364,42 @@ export default function StaffPage() {
       </header>
 
       <div className="max-w-sm mx-auto px-4 py-6 space-y-4">
+        {/* 행사 선택 */}
+        {events.length > 0 && (
+          <div className="card space-y-1.5">
+            <label className="block text-xs font-semibold text-gray-500">담당 행사</label>
+            {events.length > 1 ? (
+              <select
+                value={selectedEvent}
+                onChange={(e) => handleEventChange(e.target.value)}
+                className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-primary-500"
+              >
+                {events.map(ev => <option key={ev} value={ev}>{ev}</option>)}
+              </select>
+            ) : (
+              <p className="text-sm font-semibold text-gray-800">{selectedEvent}</p>
+            )}
+            <p className="text-xs text-gray-400">
+              QR 온라인 스캔은 자동으로 올바른 행사에 반영됩니다. 이 선택은 오프라인 캐시 대상용입니다.
+            </p>
+            {selectedEvent && (
+              <a
+                href={`/staff/roster?event=${encodeURIComponent(selectedEvent)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mt-1 inline-flex items-center gap-1.5 text-sm font-medium text-primary-700 bg-primary-50 hover:bg-primary-100 rounded-lg px-3 py-2 transition-colors"
+              >
+                📋 이 행사 출석부 인쇄 · PDF 저장
+              </a>
+            )}
+          </div>
+        )}
+        {events.length === 0 && (
+          <div className="status-warning text-xs">
+            등록된 행사가 없습니다. 구글 시트에서 행사를 먼저 만들어 주세요.
+          </div>
+        )}
+
         {/* 오프라인 동기화 상태 */}
         {offlineSyncStatus !== 'idle' && (
           <div className={`text-xs px-3 py-2 rounded-lg flex items-center gap-2 ${
@@ -364,8 +454,8 @@ export default function StaffPage() {
                 e.preventDefault();
                 const raw = (scanInputRef.current?.value ?? manualToken).trim();
                 if (!raw) return;
-                const token = extractToken(raw) ?? raw;
-                handleScan(token);
+                const parsed = extractTokenAndEvent(raw);
+                handleScan(parsed?.token ?? raw, parsed?.event);
                 setManualToken('');
                 if (scanInputRef.current) scanInputRef.current.value = '';
               }}
@@ -406,7 +496,7 @@ export default function StaffPage() {
 
         {/* 새로고침 버튼 */}
         <button
-          onClick={() => { checkPrintBridge(); prefetchOfflineData(); }}
+          onClick={() => { checkPrintBridge(); fetchEvents(); if (selectedEvent) prefetchOfflineData(selectedEvent); }}
           className="w-full text-sm text-gray-400 hover:text-gray-600 py-2"
         >
           상태 새로고침
@@ -472,7 +562,7 @@ function ScanResultCard({
             )}
             {result.attendedAt && result.status === 'already_attended' && (
               <p className="text-xs opacity-60 mt-1">
-                최초 출석: {new Date(result.attendedAt).toLocaleTimeString('ko-KR')}
+                최초 출석: {formatAttendedTime(result.attendedAt)}
               </p>
             )}
             {result.error && (

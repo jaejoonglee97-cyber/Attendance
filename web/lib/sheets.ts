@@ -1,7 +1,11 @@
 /**
  * Google Sheets 연동 레이어
  *
- * [출석명단 컬럼 구조 — Apps Script 와 동일해야 함]
+ * 하나의 스프레드시트(GOOGLE_SHEETS_ID) 안에 행사마다 탭(워크시트)이 하나씩 있고,
+ * 모든 조회·출석·인쇄 함수는 "어느 행사 탭인지(eventName)"를 인자로 받습니다.
+ * → 새 행사를 추가해도 배포/환경변수 변경이 필요 없습니다. (🎪 행사목록 탭이 원본)
+ *
+ * [행사 탭 컬럼 구조 — Apps Script 와 동일해야 함]
  * A(0): row_id
  * B(1): name        이름
  * C(2): position    직책 (선택 — 주요 내빈만 입력)
@@ -16,12 +20,10 @@
 import { google, sheets_v4 } from 'googleapis';
 import { getRedisClient } from './redis';
 
-const SHEET_ID   = process.env.GOOGLE_SHEETS_ID!;
-const SHEET_NAME = process.env.GOOGLE_SHEET_NAME ?? '출석명단';
-// A1 표기법에서 공백·특수문자가 든 탭 이름은 작은따옴표로 감싸야 함
-// (예: "2026 하반기 워크숍" 같은 행사별 탭 이름을 쓸 때 필요)
-const QUOTED_SHEET_NAME = `'${SHEET_NAME.replace(/'/g, "''")}'`;
-const CACHE_TTL_MS = 5 * 60 * 1000; // 5분
+const SHEET_ID = process.env.GOOGLE_SHEETS_ID!;
+
+const ATTENDEES_CACHE_TTL_MS = 5 * 60 * 1000; // 5분
+const EVENTS_CACHE_TTL_MS    = 60 * 1000;     // 1분 — 새 행사가 비교적 빨리 보이도록 짧게
 
 const COL = {
   ROW_ID:      0, // A
@@ -48,11 +50,14 @@ export interface Attendee {
   position:    string;
 }
 
-// ── 인메모리 캐시 ──────────────────────────────────────────────────────────
-let memoryCache: { data: Attendee[]; timestamp: number } | null = null;
+// ── 인메모리 캐시 (행사별) ──────────────────────────────────────────────────
+const attendeesMemoryCache = new Map<string, { data: Attendee[]; timestamp: number }>();
+let eventsMemoryCache: { data: string[]; timestamp: number } | null = null;
 
-function isCacheValid() {
-  return memoryCache !== null && Date.now() - memoryCache.timestamp < CACHE_TTL_MS;
+// ── A1 표기법용 탭 이름 따옴표 처리 ──────────────────────────────────────────
+// 공백·특수문자가 든 탭 이름(예: "2026 하반기 워크숍")은 작은따옴표로 감싸야 함
+function quoteSheetName(name: string): string {
+  return `'${name.replace(/'/g, "''")}'`;
 }
 
 // ── Sheets 클라이언트 ──────────────────────────────────────────────────────
@@ -66,6 +71,68 @@ function getAuth() {
 
 function getSheetsClient(): sheets_v4.Sheets {
   return google.sheets({ version: 'v4', auth: getAuth() });
+}
+
+// ── 관리/시스템 탭 판별 (이모지·공백 무관) — 이 탭들은 행사가 아님 ──────────────
+// (예: '🎪 행사목록', '📊 데이터관리', '설문지 응답 시트1')
+function isManagementTab(title: string): boolean {
+  const t = title.trim();
+  return t.includes('행사목록') || t.includes('데이터관리')
+      || t.startsWith('설문지 응답') || t.startsWith('Form Responses');
+}
+
+// ── 행사 목록 ────────────────────────────────────────────────────────────────
+// 스프레드시트 "탭 제목 목록"(메타데이터)에서 관리 탭을 제외해 행사 탭만 반환.
+// ※ 값 읽기 API(values.get)는 이모지가 든 탭 이름의 범위를 파싱하지 못하므로,
+//   행사 목록은 값이 아니라 메타데이터에서 얻어 이모지 관리 탭 문제를 우회한다.
+export async function listEvents(forceRefresh = false): Promise<string[]> {
+  if (!forceRefresh && eventsMemoryCache && Date.now() - eventsMemoryCache.timestamp < EVENTS_CACHE_TTL_MS) {
+    return eventsMemoryCache.data;
+  }
+
+  try {
+    const redis = getRedisClient();
+    if (redis && !forceRefresh) {
+      const cached = await redis.get<string[]>('events:list');
+      if (cached) {
+        eventsMemoryCache = { data: cached, timestamp: Date.now() };
+        return cached;
+      }
+    }
+  } catch { /* Redis 장애 시 Sheets 폴백 */ }
+
+  const sheets = getSheetsClient();
+  const meta = await sheets.spreadsheets.get({
+    spreadsheetId: SHEET_ID,
+    fields: 'sheets.properties.title',
+  });
+
+  const events = (meta.data.sheets ?? [])
+    .map(s => (s.properties?.title ?? '').trim())
+    .filter(title => title.length > 0 && !isManagementTab(title));
+
+  eventsMemoryCache = { data: events, timestamp: Date.now() };
+  try {
+    const redis = getRedisClient();
+    if (redis) await redis.set('events:list', events, { ex: 60 });
+  } catch { /* 무시 */ }
+
+  return events;
+}
+
+/** 존재하는 행사인지 확인 — 임의 문자열로 관리 시트(데이터관리 등)를 조회하는 것을 방지 */
+export async function isKnownEvent(eventName: string): Promise<boolean> {
+  const events = await listEvents();
+  return events.includes(eventName);
+}
+
+// ── 한국시간(KST, UTC+9) 'YYYY-MM-DD HH:mm:ss' 문자열 ────────────────────────
+// 서버 타임존과 무관하게 항상 한국시간으로 기록 (예: '2026-07-14 09:19:18')
+function kstNow(): string {
+  const d = new Date(Date.now() + 9 * 60 * 60 * 1000);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} `
+       + `${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())}`;
 }
 
 // ── 전화번호 뒷자리 정규화 — 항상 4자리 문자열 ('342' → '0342') ───────────
@@ -90,12 +157,12 @@ function rowToAttendee(row: string[], rowIndex: number): Attendee {
   };
 }
 
-// ── Sheets에서 전체 로드 ───────────────────────────────────────────────────
-async function fetchFromSheets(): Promise<Attendee[]> {
+// ── Sheets에서 전체 로드 (특정 행사 탭) ──────────────────────────────────────
+async function fetchFromSheets(eventName: string): Promise<Attendee[]> {
   const sheets = getSheetsClient();
   const response = await sheets.spreadsheets.values.get({
     spreadsheetId: SHEET_ID,
-    range: `${QUOTED_SHEET_NAME}!A2:I`, // 헤더(1행) 제외
+    range: `${quoteSheetName(eventName)}!A2:I`, // 헤더(1행) 제외
   });
 
   const rows = (response.data.values as string[][] | null) ?? [];
@@ -104,37 +171,40 @@ async function fetchFromSheets(): Promise<Attendee[]> {
     .filter(a => a.qrToken.length > 0);
 }
 
-// ── 전체 참가자 조회 (캐시 우선) ──────────────────────────────────────────
-export async function getAllAttendees(forceRefresh = false): Promise<Attendee[]> {
+// ── 전체 참가자 조회 (행사별 캐시 우선) ──────────────────────────────────────
+export async function getAllAttendees(eventName: string, forceRefresh = false): Promise<Attendee[]> {
+  const cacheKey = `attendees:${eventName}`;
+
   if (!forceRefresh) {
-    if (isCacheValid()) return memoryCache!.data;
+    const mem = attendeesMemoryCache.get(eventName);
+    if (mem && Date.now() - mem.timestamp < ATTENDEES_CACHE_TTL_MS) return mem.data;
 
     try {
       const redis = getRedisClient();
       if (redis) {
-        const cached = await redis.get<Attendee[]>('attendees:all');
+        const cached = await redis.get<Attendee[]>(cacheKey);
         if (cached) {
-          memoryCache = { data: cached, timestamp: Date.now() };
+          attendeesMemoryCache.set(eventName, { data: cached, timestamp: Date.now() });
           return cached;
         }
       }
     } catch { /* Redis 장애 시 Sheets 폴백 */ }
   }
 
-  const data = await fetchFromSheets();
-  memoryCache = { data, timestamp: Date.now() };
+  const data = await fetchFromSheets(eventName);
+  attendeesMemoryCache.set(eventName, { data, timestamp: Date.now() });
 
   try {
     const redis = getRedisClient();
-    if (redis) await redis.set('attendees:all', data, { ex: 300 });
+    if (redis) await redis.set(cacheKey, data, { ex: 300 });
   } catch { /* 무시 */ }
 
   return data;
 }
 
 // ── 토큰으로 조회 ─────────────────────────────────────────────────────────
-export async function getAttendeeByToken(token: string): Promise<Attendee | null> {
-  const list = await getAllAttendees();
+export async function getAttendeeByToken(eventName: string, token: string): Promise<Attendee | null> {
+  const list = await getAllAttendees(eventName);
   return list.find(a => a.qrToken === token) ?? null;
 }
 
@@ -150,10 +220,11 @@ export type LookupResult =
   | { status: 'not_found' };
 
 export async function lookupAttendee(
+  eventName: string,
   name: string,
   phoneLast4: string,
 ): Promise<LookupResult> {
-  const list = await getAllAttendees();
+  const list = await getAllAttendees(eventName);
 
   const inputName  = normName(name);
   const trimPhone4 = padPhone4(phoneLast4); // 사용자 입력도 4자리로 정규화
@@ -176,47 +247,48 @@ export async function lookupAttendee(
 }
 
 // ── 출석 처리 ─────────────────────────────────────────────────────────────
-export async function markAttendance(token: string): Promise<Attendee | null> {
-  const list = await getAllAttendees();
+export async function markAttendance(eventName: string, token: string): Promise<Attendee | null> {
+  const list = await getAllAttendees(eventName);
   const a = list.find(x => x.qrToken === token);
   if (!a) return null;
 
-  const now    = new Date().toISOString();
+  const now    = kstNow();
   const sheets = getSheetsClient();
 
   await sheets.spreadsheets.values.update({
     spreadsheetId: SHEET_ID,
-    range: `${QUOTED_SHEET_NAME}!G${a.rowIndex}:H${a.rowIndex}`,
-    valueInputOption: 'USER_ENTERED',
+    range: `${quoteSheetName(eventName)}!G${a.rowIndex}:H${a.rowIndex}`,
+    // RAW: 시각 문자열이 시트에서 날짜로 자동 변환되지 않고 입력한 그대로 저장됨
+    valueInputOption: 'RAW',
     requestBody: { values: [['TRUE', now]] },
   });
 
-  invalidateCache();
+  invalidateCache(eventName);
   return { ...a, isAttended: true, attendedAt: now };
 }
 
 // ── 인쇄 완료 표시 ────────────────────────────────────────────────────────
-export async function markPrinted(token: string): Promise<void> {
-  const list = await getAllAttendees();
+export async function markPrinted(eventName: string, token: string): Promise<void> {
+  const list = await getAllAttendees(eventName);
   const a = list.find(x => x.qrToken === token);
   if (!a) return;
 
   const sheets = getSheetsClient();
   await sheets.spreadsheets.values.update({
     spreadsheetId: SHEET_ID,
-    range: `${QUOTED_SHEET_NAME}!I${a.rowIndex}`,
+    range: `${quoteSheetName(eventName)}!I${a.rowIndex}`,
     valueInputOption: 'USER_ENTERED',
     requestBody: { values: [['TRUE']] },
   });
 
-  invalidateCache();
+  invalidateCache(eventName);
 }
 
 // ── 캐시 무효화 ───────────────────────────────────────────────────────────
-export function invalidateCache(): void {
-  memoryCache = null;
+export function invalidateCache(eventName: string): void {
+  attendeesMemoryCache.delete(eventName);
   try {
     const redis = getRedisClient();
-    if (redis) redis.del('attendees:all').catch(() => {});
+    if (redis) redis.del(`attendees:${eventName}`).catch(() => {});
   } catch { /* 무시 */ }
 }

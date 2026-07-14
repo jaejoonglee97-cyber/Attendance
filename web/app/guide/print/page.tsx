@@ -27,7 +27,11 @@ export default function PrintGuidePage() {
             <FlowDiagram />
             <Callout tone="info" title="참가자는 QR을 어떻게 받나요?">
               구글 폼으로 신청하면 명단에 자동 등록되면서 개인 QR이 만들어져요.
-              참가자는 <b>사이트에 접속해 이름만 입력</b>하면 본인 QR이 바로 나옵니다. (앱 설치 필요 없음)
+              참가자는 <b>사이트에 접속해 행사를 선택하고 이름만 입력</b>하면 본인 QR이 바로 나옵니다. (앱 설치 필요 없음)
+            </Callout>
+            <Callout tone="tip" title="새 행사를 추가해도 웹사이트는 그대로!">
+              구글 시트에 <b>새 행사 탭만 추가</b>하면 끝입니다. 참가자 조회 사이트의 행사 목록에
+              바로 반영되고, <b>배포·환경변수 변경이 전혀 필요 없어요.</b>
             </Callout>
           </div>
         </section>
@@ -136,7 +140,9 @@ export default function PrintGuidePage() {
           <div className="px-5 py-5 space-y-4">
             <Step n={1} title="참가자 전체에게 조회 사이트 주소를 보냅니다">
               문자·카톡 단체 공지로 사이트 주소를 보내고,
-              <b> &ldquo;이름을 입력하면 입장 QR이 나옵니다. 미리 열어서 캡처해 오세요&rdquo;</b>라고 안내하세요.
+              <b> &ldquo;행사를 선택하고 이름을 입력하면 입장 QR이 나옵니다. 미리 열어서 캡처해 오세요&rdquo;</b>라고 안내하세요.
+              같은 날 다른 행사가 함께 열려 있으면 화면에 <b>행사 선택 드롭다운</b>이 나타나니,
+              정확한 행사명을 골라야 한다고 함께 알려주세요.
             </Step>
             <div className="bg-gray-50 rounded-xl px-4 py-3 text-sm text-gray-600 leading-relaxed">
               <p className="font-semibold text-gray-700 mb-1">📋 안내 문자 예시</p>
@@ -222,6 +228,11 @@ export default function PrintGuidePage() {
               <LightChip color="bg-red-400" label="빨간색" desc="프린터 꺼짐" />
               <LightChip color="bg-gray-400" label="회색" desc="확인 중" />
             </div>
+            <Step n={3} title="상단의 '담당 행사'가 맞는지 확인합니다">
+              오늘 운영할 행사가 자동으로 선택돼요. 여러 행사가 있으면 드롭다운에서 고르세요.
+              <b> QR 스캔 자체는 어떤 행사를 골랐든 항상 정확한 행사로 처리됩니다</b> — 이 선택은
+              인터넷이 끊겼을 때 쓰는 오프라인 명단을 미리 받아두는 용도예요.
+            </Step>
             <Callout tone="tip" title="'오프라인 명단 동기화 완료'?">
               화면에 이 초록 메시지가 뜨면, 인터넷이 잠깐 끊겨도 참가자 조회가 되도록 명단을 미리 저장했다는 뜻이에요. 좋은 신호입니다.
             </Callout>

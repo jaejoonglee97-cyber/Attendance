@@ -11,6 +11,7 @@ import { QRCodeCanvas } from 'qrcode.react';
 
 interface Props {
   token: string;
+  event: string;
   name: string;
   org: string;
   isAttended: boolean;
@@ -18,7 +19,7 @@ interface Props {
 
 const CACHE_PREFIX = 'qr_cache_';
 
-export default function QRDisplay({ token, name, org, isAttended }: Props) {
+export default function QRDisplay({ token, event, name, org, isAttended }: Props) {
   const canvasRef = useRef<HTMLDivElement>(null);
   const [cachedFromStorage, setCachedFromStorage] = useState(false);
 
@@ -44,7 +45,7 @@ export default function QRDisplay({ token, name, org, isAttended }: Props) {
     setCachedFromStorage(!!cached);
   }, [token]);
 
-  const qrValue = `${process.env.NEXT_PUBLIC_APP_URL ?? ''}/attendee?token=${token}`;
+  const qrValue = `${process.env.NEXT_PUBLIC_APP_URL ?? ''}/attendee?token=${token}&event=${encodeURIComponent(event)}`;
 
   return (
     <div className="flex flex-col items-center gap-4">

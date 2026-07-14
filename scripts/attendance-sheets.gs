@@ -44,6 +44,8 @@ const CONFIG = {
   APP_URL: 'https://your-app.vercel.app', // ← 배포 후 실제 URL 로 수정
 
   // 관리용 시트 이름 (행사 탭으로 오인되지 않도록 이모지 포함)
+  // 참고: 웹앱은 이 탭을 값 읽기로 접근하지 않고 스프레드시트 메타데이터에서
+  //   행사 목록을 얻으므로, 이모지가 있어도 웹앱 동작에 문제 없습니다.
   DASHBOARD_SHEET: '📊 데이터관리',
   OVERVIEW_SHEET:  '🎪 행사목록',
 
@@ -230,8 +232,9 @@ function generateQRLinks() {
 
   sheet.getRange(1, 10).setValue('qr_link').setFontWeight('bold'); // J1
 
-  const tokens = sheet.getRange(2, 6, lastRow - 1, 1).getValues(); // F열
-  const links  = tokens.map(([t]) => [t ? `${CONFIG.APP_URL}/attendee?token=${t}` : '']);
+  const tokens  = sheet.getRange(2, 6, lastRow - 1, 1).getValues(); // F열
+  const evParam = encodeURIComponent(sheet.getName());
+  const links   = tokens.map(([t]) => [t ? `${CONFIG.APP_URL}/attendee?token=${t}&event=${evParam}` : '']);
 
   sheet.getRange(2, 10, links.length, 1).setValues(links);
   ui.alert(`QR 링크 ${links.length}개 생성 완료 (J열)`);
@@ -368,7 +371,7 @@ function showManualAddPrompt() {
   const token = addAttendee_(sheet, name, org, phone4, position);
   refreshOverview();
 
-  const link = `${CONFIG.APP_URL}/attendee?token=${token}`;
+  const link = `${CONFIG.APP_URL}/attendee?token=${token}&event=${encodeURIComponent(sheet.getName())}`;
   ui.alert(
     '현장 등록 완료 ✅',
     `"${sheet.getName()}" 명단에 추가되었습니다.\n\n` +

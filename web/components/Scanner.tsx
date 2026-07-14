@@ -8,7 +8,7 @@
 import { useEffect, useRef, useState } from 'react';
 
 interface Props {
-  onScan: (token: string) => void;
+  onScan: (token: string, event?: string) => void;
   active: boolean;
 }
 
@@ -54,8 +54,8 @@ export default function Scanner({ onScan, active }: Props) {
           cooldownRef.current = true;
           setTimeout(() => { cooldownRef.current = false; }, 2000);
 
-          const token = extractToken(decodedText);
-          if (token) onScan(token);
+          const parsed = extractTokenAndEvent(decodedText);
+          if (parsed) onScan(parsed.token, parsed.event);
         },
         undefined
       );
@@ -89,27 +89,27 @@ export default function Scanner({ onScan, active }: Props) {
     if (container) container.innerHTML = '';
   }
 
-  function extractToken(text: string): string | null {
-    // 1) 절대 URL (https://...?token=UUID)
+  function extractTokenAndEvent(text: string): { token: string; event?: string } | null {
+    // 1) 절대 URL (https://...?token=UUID&event=행사명)
     try {
       const url = new URL(text);
       const token = url.searchParams.get('token');
-      if (token) return token;
+      if (token) return { token, event: url.searchParams.get('event') ?? undefined };
     } catch { /* 절대 URL 아님 */ }
 
-    // 2) 상대 경로 (/attendee?token=UUID) — NEXT_PUBLIC_APP_URL 미설정 시
+    // 2) 상대 경로 (/attendee?token=UUID&event=행사명) — NEXT_PUBLIC_APP_URL 미설정 시
     try {
       const qmark = text.indexOf('?');
       if (qmark !== -1) {
         const params = new URLSearchParams(text.slice(qmark + 1));
         const token = params.get('token');
-        if (token) return token;
+        if (token) return { token, event: params.get('event') ?? undefined };
       }
     } catch { /* 무시 */ }
 
-    // 3) UUID raw 값
+    // 3) UUID raw 값 (행사 정보 없음 — 호출 측에서 현재 선택된 행사로 보완)
     if (/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(text)) {
-      return text;
+      return { token: text };
     }
     return null;
   }

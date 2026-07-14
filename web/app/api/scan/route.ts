@@ -2,10 +2,13 @@
  * POST /api/scan
  * QR 스캔 처리: 참가자 조회 → 출석 처리 → 인쇄 명령
  * (스태프 전용 — JWT 인증 필요)
+ *
+ * QR 코드 자체에 token과 event(행사명)이 함께 담겨 있으므로, 스태프가 어느
+ * 행사인지 별도로 고를 필요 없이 스캔만 하면 올바른 행사 탭에 반영됩니다.
  */
 
 import { NextRequest, NextResponse } from 'next/server';
-import { getAttendeeByToken, markAttendance, markPrinted } from '@/lib/sheets';
+import { getAttendeeByToken, markAttendance, markPrinted, isKnownEvent } from '@/lib/sheets';
 import { verifyStaffToken } from '@/lib/auth';
 
 interface PrintData {
@@ -55,17 +58,25 @@ export async function POST(request: NextRequest) {
 
   const body = await request.json().catch(() => ({})) as {
     token?: string;
+    event?: string;
     skipPrint?: boolean;
   };
 
-  const { token, skipPrint = false } = body;
+  const { token, event, skipPrint = false } = body;
 
   if (!token) {
     return NextResponse.json({ error: '토큰이 필요합니다.' }, { status: 400 });
   }
+  if (!event) {
+    return NextResponse.json({ error: 'QR에 행사 정보가 없습니다. (구버전 QR일 수 있음)' }, { status: 400 });
+  }
 
   try {
-    const attendee = await getAttendeeByToken(token);
+    if (!(await isKnownEvent(event))) {
+      return NextResponse.json({ error: '존재하지 않는 행사입니다.' }, { status: 400 });
+    }
+
+    const attendee = await getAttendeeByToken(event, token);
 
     if (!attendee) {
       return NextResponse.json(
@@ -86,7 +97,7 @@ export async function POST(request: NextRequest) {
     }
 
     // ── 최초 출석 처리 ─────────────────────────────────────────────────────
-    const updated = await markAttendance(token);
+    const updated = await markAttendance(event, token);
     if (!updated) {
       return NextResponse.json({ error: '출석 처리 중 오류가 발생했습니다.' }, { status: 500 });
     }
@@ -107,7 +118,7 @@ export async function POST(request: NextRequest) {
       printError = printResult.error;
 
       if (printed) {
-        await markPrinted(token).catch((e) =>
+        await markPrinted(event, token).catch((e) =>
           console.error('[scan] markPrinted 오류:', e)
         );
       }
@@ -132,17 +143,22 @@ export async function POST(request: NextRequest) {
 }
 
 /**
- * POST /api/scan/reprint — 재인쇄 요청
+ * PUT /api/scan — 재인쇄 요청
  */
 export async function PUT(request: NextRequest) {
   if (!(await verifyStaffToken(request.headers.get('Authorization')))) {
     return NextResponse.json({ error: '인증이 필요합니다.' }, { status: 401 });
   }
 
-  const { token } = await request.json().catch(() => ({})) as { token?: string };
+  const { token, event } = await request.json().catch(() => ({})) as { token?: string; event?: string };
   if (!token) return NextResponse.json({ error: '토큰이 필요합니다.' }, { status: 400 });
+  if (!event) return NextResponse.json({ error: '행사 정보가 필요합니다.' }, { status: 400 });
 
-  const attendee = await getAttendeeByToken(token);
+  if (!(await isKnownEvent(event))) {
+    return NextResponse.json({ error: '존재하지 않는 행사입니다.' }, { status: 400 });
+  }
+
+  const attendee = await getAttendeeByToken(event, token);
   if (!attendee) {
     return NextResponse.json({ error: '등록되지 않은 QR 코드입니다.' }, { status: 404 });
   }
@@ -156,7 +172,7 @@ export async function PUT(request: NextRequest) {
   });
 
   if (printResult.success) {
-    await markPrinted(token).catch(() => {});
+    await markPrinted(event, token).catch(() => {});
   }
 
   return NextResponse.json({

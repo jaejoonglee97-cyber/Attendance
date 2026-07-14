@@ -4,9 +4,10 @@
  * / — 참가자 셀프 조회 + QR 표시 통합 페이지
  *
  * 플로우:
- * 1. 이름 (+ 동명이인일 때만 전화번호 뒷자리) 입력
- * 2. /api/lookup 호출 → 본인 QR 토큰 반환
- * 3. QR 코드 화면에 표시 (스태프가 스캔)
+ * 1. 행사 선택 (행사가 하나뿐이면 자동 선택)
+ * 2. 이름 (+ 동명이인일 때만 전화번호 뒷자리) 입력
+ * 3. /api/lookup 호출 → 본인 QR 토큰 반환
+ * 4. QR 코드 화면에 표시 (스태프가 스캔) — QR 안에 token과 event가 함께 담김
  *
  * 편의 기능:
  * - 한 번 조회하면 이 기기에 저장 → 다음엔 [바로 보기] 탭 한 번
@@ -24,18 +25,29 @@ const QRCodeCanvas = dynamic(
 );
 
 type PageState = 'form' | 'loading' | 'found' | 'not_found' | 'error';
+type EventsState = 'loading' | 'ready' | 'empty' | 'error';
 
 interface FoundResult {
   token: string;
   name: string;
   org: string;
   isAttended: boolean;
+  event: string;
 }
 
-const CACHE_PREFIX   = 'lookup_cache_';
+const CACHE_PREFIX    = 'lookup_cache_';
 const LAST_LOOKUP_KEY = 'last_lookup';
+const SELECTED_EVENT_KEY = 'selected_event';
+
+function cacheKey(event: string, name: string) {
+  return `${CACHE_PREFIX}${event}::${name}`;
+}
 
 export default function HomePage() {
+  const [eventsState, setEventsState] = useState<EventsState>('loading');
+  const [events, setEvents]           = useState<string[]>([]);
+  const [selectedEvent, setSelectedEvent] = useState('');
+
   const [pageState, setPageState]   = useState<PageState>('form');
   const [name, setName]             = useState('');
   const [phone4, setPhone4]         = useState('');
@@ -47,6 +59,31 @@ export default function HomePage() {
   const phone4Ref                   = useRef<HTMLInputElement>(null);
 
   const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? '';
+
+  // ── 행사 목록 로드 ─────────────────────────────────────────────────────────
+  useEffect(() => {
+    let storedPreference = '';
+    try { storedPreference = localStorage.getItem(SELECTED_EVENT_KEY) ?? ''; } catch { /* 무시 */ }
+
+    (async () => {
+      try {
+        const res = await fetch('/api/events');
+        const data = await res.json();
+        const list: string[] = res.ok ? (data.events ?? []) : [];
+
+        if (list.length === 0) {
+          setEventsState('empty');
+          return;
+        }
+
+        setEvents(list);
+        setEventsState('ready');
+        setSelectedEvent(list.includes(storedPreference) ? storedPreference : list[0]);
+      } catch {
+        setEventsState('error');
+      }
+    })();
+  }, []);
 
   // ── 지난 조회 복원 (탭 한 번으로 QR 재표시) ─────────────────────────────
   useEffect(() => {
@@ -61,9 +98,17 @@ export default function HomePage() {
     if (needPhone4) phone4Ref.current?.focus();
   }, [needPhone4]);
 
+  function handleEventChange(value: string) {
+    setSelectedEvent(value);
+    setNeedPhone4(false);
+    try { localStorage.setItem(SELECTED_EVENT_KEY, value); } catch { /* 무시 */ }
+  }
+
   // ── 조회 요청 ──────────────────────────────────────────────────────────
   async function handleLookup(e: React.FormEvent) {
     e.preventDefault();
+    if (!selectedEvent) return;
+
     setPageState('loading');
     setErrorMsg('');
 
@@ -71,7 +116,7 @@ export default function HomePage() {
     const trimPhone4 = phone4.trim();
 
     try {
-      const qs  = new URLSearchParams({ name: trimName, phone4: trimPhone4 });
+      const qs  = new URLSearchParams({ event: selectedEvent, name: trimName, phone4: trimPhone4 });
       const res = await fetch(`/api/lookup?${qs}`);
       const data = await res.json();
 
@@ -88,19 +133,21 @@ export default function HomePage() {
         return;
       }
 
+      const found: FoundResult = { ...data, event: selectedEvent };
+
       // 이 기기에 저장 (오프라인·재방문용)
-      saveCache(trimName, data);
+      saveCache(selectedEvent, trimName, found);
 
       setNeedPhone4(false);
-      setResult(data);
-      setLastResult(data);
+      setResult(found);
+      setLastResult(found);
       setPageState('found');
 
       // QR 이미지 캐시 (렌더링 직후)
-      setTimeout(() => cacheQRImage(data.token), 600);
+      setTimeout(() => cacheQRImage(found.token), 600);
     } catch {
       // 오프라인 폴백: 이전에 캐시된 데이터 사용
-      const cached = loadCache(trimName);
+      const cached = loadCache(selectedEvent, trimName);
       if (cached) {
         setResult(cached);
         setPageState('found');
@@ -120,17 +167,17 @@ export default function HomePage() {
     setPageState('found');
   }
 
-  function saveCache(n: string, data: FoundResult) {
+  function saveCache(event: string, n: string, data: FoundResult) {
     try {
       const payload = JSON.stringify({ ...data, cachedAt: Date.now() });
-      localStorage.setItem(CACHE_PREFIX + n, payload);
+      localStorage.setItem(cacheKey(event, n), payload);
       localStorage.setItem(LAST_LOOKUP_KEY, payload);
     } catch { /* 무시 */ }
   }
 
-  function loadCache(n: string): FoundResult | null {
+  function loadCache(event: string, n: string): FoundResult | null {
     try {
-      const raw = localStorage.getItem(CACHE_PREFIX + n);
+      const raw = localStorage.getItem(cacheKey(event, n));
       return raw ? JSON.parse(raw) : null;
     } catch { return null; }
   }
@@ -152,7 +199,9 @@ export default function HomePage() {
     // 이름은 유지 (수정 편의)
   }
 
-  const qrValue = result ? `${appUrl}/attendee?token=${result.token}` : '';
+  const qrValue = result
+    ? `${appUrl}/attendee?token=${result.token}&event=${encodeURIComponent(result.event)}`
+    : '';
 
   // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
   // 렌더링
@@ -170,9 +219,46 @@ export default function HomePage() {
 
       <div className="flex-1 flex flex-col items-center justify-start px-4 py-8 max-w-sm mx-auto w-full">
 
+        {/* ── 행사 목록 로딩/오류 상태 ───────────────────────────────────── */}
+        {eventsState === 'loading' && (
+          <div className="flex flex-col items-center gap-3 py-10">
+            <div className="w-8 h-8 border-4 border-primary-600 border-t-transparent rounded-full animate-spin" />
+            <p className="text-gray-400 text-sm">행사 목록을 불러오는 중...</p>
+          </div>
+        )}
+        {eventsState === 'empty' && (
+          <div className="status-warning w-full text-center text-sm">
+            현재 등록된 행사가 없습니다.<br />관리자에게 문의해 주세요.
+          </div>
+        )}
+        {eventsState === 'error' && (
+          <div className="status-error w-full text-center text-sm">
+            행사 목록을 불러오지 못했습니다.<br />인터넷 연결을 확인하고 새로고침해 주세요.
+          </div>
+        )}
+
         {/* ── 조회 폼 ──────────────────────────────────────────────────── */}
-        {(pageState === 'form' || pageState === 'not_found' || pageState === 'error') && (
+        {eventsState === 'ready' && (pageState === 'form' || pageState === 'not_found' || pageState === 'error') && (
           <div className="w-full space-y-5">
+
+            {/* 행사 선택 (행사가 2개 이상일 때만 노출) */}
+            {events.length > 1 && (
+              <div>
+                <label className="block text-sm font-semibold text-gray-700 mb-1">
+                  행사 선택 <span className="text-red-500">*</span>
+                </label>
+                <select
+                  value={selectedEvent}
+                  onChange={e => handleEventChange(e.target.value)}
+                  className="w-full border-2 border-gray-200 rounded-xl px-4 py-3 text-base bg-white
+                             focus:border-primary-500 focus:outline-none transition-colors"
+                >
+                  {events.map(ev => (
+                    <option key={ev} value={ev}>{ev}</option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             {/* 지난 QR 바로 보기 */}
             {lastResult && (
@@ -186,6 +272,7 @@ export default function HomePage() {
                   <p className="text-lg font-bold text-primary-900 mt-0.5">
                     {lastResult.name} <span className="text-sm font-normal text-primary-700">님</span>
                   </p>
+                  <p className="text-xs text-primary-500 mt-0.5">{lastResult.event}</p>
                 </div>
                 <span className="flex-shrink-0 bg-primary-700 text-white text-sm font-semibold px-4 py-2.5 rounded-xl">
                   바로 보기
@@ -285,6 +372,7 @@ export default function HomePage() {
 
             {/* 참가자 정보 */}
             <div className="text-center">
+              <p className="text-xs text-gray-400 mb-1">{result.event}</p>
               <p className="text-3xl font-bold text-gray-900">{result.name}</p>
               <p className="text-gray-500 mt-1">{result.org}</p>
               {result.isAttended && (

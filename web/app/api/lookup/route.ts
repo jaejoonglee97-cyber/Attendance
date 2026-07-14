@@ -1,7 +1,7 @@
 /**
- * GET /api/lookup?name=홍길동&phone4=1234
+ * GET /api/lookup?event=행사명&name=홍길동&phone4=1234
  *
- * 현장 셀프 조회 API — 이름 + 전화번호 뒷자리로 본인 QR 토큰 반환
+ * 현장 셀프 조회 API — 행사 + 이름 + 전화번호 뒷자리로 본인 QR 토큰 반환
  * (공개 API, 인증 불필요)
  *
  * 응답:
@@ -11,18 +11,26 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
-import { lookupAttendee } from '@/lib/sheets';
+import { lookupAttendee, isKnownEvent } from '@/lib/sheets';
 
 export async function GET(request: NextRequest) {
-  const name    = request.nextUrl.searchParams.get('name')?.trim()   ?? '';
-  const phone4  = request.nextUrl.searchParams.get('phone4')?.trim() ?? '';
+  const event  = request.nextUrl.searchParams.get('event')?.trim()  ?? '';
+  const name   = request.nextUrl.searchParams.get('name')?.trim()   ?? '';
+  const phone4 = request.nextUrl.searchParams.get('phone4')?.trim() ?? '';
 
+  if (!event) {
+    return NextResponse.json({ error: '행사를 선택해 주세요.' }, { status: 400 });
+  }
   if (!name) {
     return NextResponse.json({ error: '이름을 입력해 주세요.' }, { status: 400 });
   }
 
   try {
-    const result = await lookupAttendee(name, phone4);
+    if (!(await isKnownEvent(event))) {
+      return NextResponse.json({ error: '존재하지 않는 행사입니다. 목록을 새로고침해 주세요.' }, { status: 400 });
+    }
+
+    const result = await lookupAttendee(event, name, phone4);
 
     if (result.status === 'need_phone4') {
       return NextResponse.json(

@@ -25,6 +25,7 @@ const CACHE_KEY_PREFIX = 'attendee_info_';
 function AttendeePage() {
   const searchParams = useSearchParams();
   const token = searchParams.get('token');
+  const event = searchParams.get('event');
 
   const [info, setInfo] = useState<AttendeeInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -32,15 +33,15 @@ function AttendeePage() {
   const [fromCache, setFromCache] = useState(false);
 
   useEffect(() => {
-    if (!token) {
-      setError('유효하지 않은 링크입니다.\n등록 완료 이메일의 링크를 다시 확인해 주세요.');
+    if (!token || !event) {
+      setError('유효하지 않은 링크입니다.\n참가자 조회 페이지에서 다시 QR을 발급받아 주세요.');
       setLoading(false);
       return;
     }
-    fetchAttendeeInfo(token);
-  }, [token]);
+    fetchAttendeeInfo(token, event);
+  }, [token, event]);
 
-  async function fetchAttendeeInfo(t: string) {
+  async function fetchAttendeeInfo(t: string, ev: string) {
     // 오프라인 캐시 먼저 확인
     const cached = localStorage.getItem(CACHE_KEY_PREFIX + t);
     if (cached) {
@@ -52,7 +53,8 @@ function AttendeePage() {
 
     // 서버에서 최신 정보 조회
     try {
-      const res = await fetch(`/api/verify?token=${encodeURIComponent(t)}`);
+      const qs = new URLSearchParams({ token: t, event: ev });
+      const res = await fetch(`/api/verify?${qs}`);
       const data = await res.json();
 
       if (!res.ok) {
@@ -131,9 +133,10 @@ function AttendeePage() {
           </div>
         )}
 
-        {info && token && (
+        {info && token && event && (
           <QRDisplay
             token={token}
+            event={event}
             name={info.name}
             org={info.org}
             isAttended={info.isAttended}
