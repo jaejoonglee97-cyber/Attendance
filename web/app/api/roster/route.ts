@@ -5,8 +5,29 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
-import { getAllAttendees, isKnownEvent } from '@/lib/sheets';
+import { getAllAttendees, isKnownEvent, fetchSignatureDataUri } from '@/lib/sheets';
 import { verifyStaffToken } from '@/lib/auth';
+
+export const runtime = 'nodejs';
+
+// 서명 이미지를 동시에 너무 많이 받지 않도록 제한하며 data URI 로 변환
+async function attachSignatures<T extends { signatureFileId: string }>(
+  rows: T[],
+): Promise<(T & { signature: string | null })[]> {
+  const CONCURRENCY = 8;
+  const out: (T & { signature: string | null })[] = new Array(rows.length);
+  let i = 0;
+  async function worker() {
+    while (i < rows.length) {
+      const idx = i++;
+      const fileId = rows[idx].signatureFileId;
+      const signature = fileId ? await fetchSignatureDataUri(fileId) : null;
+      out[idx] = { ...rows[idx], signature };
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, rows.length) }, worker));
+  return out;
+}
 
 export async function GET(request: NextRequest) {
   if (!(await verifyStaffToken(request.headers.get('Authorization')))) {
@@ -26,19 +47,29 @@ export async function GET(request: NextRequest) {
     const attendees = await getAllAttendees(event, true);
     const rows = attendees
       .map(a => ({
-        name:       a.name,
-        org:        a.org,
-        position:   a.position,
-        isAttended: a.isAttended,
-        attendedAt: a.attendedAt,
+        name:            a.name,
+        org:             a.org,
+        position:        a.position,
+        isAttended:      a.isAttended,
+        attendedAt:      a.attendedAt,
+        signatureFileId: a.signatureFileId,
       }))
       .sort((x, y) =>
         (x.org || '').localeCompare(y.org || '', 'ko') ||
         (x.name || '').localeCompare(y.name || '', 'ko')
       );
 
+    const withSignatures = (await attachSignatures(rows)).map(r => ({
+      name:       r.name,
+      org:        r.org,
+      position:   r.position,
+      isAttended: r.isAttended,
+      attendedAt: r.attendedAt,
+      signature:  r.signature, // data URI 또는 null (파일 ID는 노출 안 함)
+    }));
+
     return NextResponse.json(
-      { event, count: rows.length, attendees: rows },
+      { event, count: withSignatures.length, attendees: withSignatures },
       { headers: { 'Cache-Control': 'no-store' } }
     );
   } catch (error) {

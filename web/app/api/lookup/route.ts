@@ -61,6 +61,7 @@ export async function GET(request: NextRequest) {
       name:       attendee.name,
       org:        attendee.org,
       isAttended: attendee.isAttended,
+      signed:     attendee.signatureFileId.length > 0, // 이미 서명했는지
     });
   } catch (error) {
     console.error('[lookup] 오류:', error);

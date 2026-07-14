@@ -16,6 +16,7 @@ interface RosterRow {
   position: string;
   isAttended: boolean;
   attendedAt: string | null;
+  signature: string | null; // 서명 이미지 data URI
 }
 
 const TOKEN_KEY = 'staff_auth_token';
@@ -124,7 +125,12 @@ function RosterInner() {
                   <td>{r.org}</td>
                   <td className="c">{r.position}</td>
                   <td className="c att">{r.isAttended ? (hhmm(r.attendedAt) || '○') : ''}</td>
-                  <td></td>
+                  <td className="sig">
+                    {r.signature
+                      // eslint-disable-next-line @next/next/no-img-element
+                      ? <img src={r.signature} alt="서명" className="sig-img" />
+                      : ''}
+                  </td>
                 </tr>
               ))}
               {rows.length === 0 && (
@@ -189,6 +195,8 @@ function RosterInner() {
         .roster thead th { background: #f2f2f2; text-align: center; font-weight: 700; }
         .roster td.c { text-align: center; }
         .roster td.att { font-size: 13px; }
+        .roster td.sig { padding: 2px; height: 44px; text-align: center; }
+        .sig-img { height: 40px; width: auto; max-width: 100%; object-fit: contain; vertical-align: middle; }
 
         .summary { margin-top: 14px; font-size: 15px; text-align: right; }
         .doc-date { text-align: center; font-size: 16px; margin: 34px 0 6px; letter-spacing: 1px; }

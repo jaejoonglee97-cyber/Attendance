@@ -18,13 +18,14 @@
 import { useState, useRef, useEffect } from 'react';
 import Link from 'next/link';
 import dynamic from 'next/dynamic';
+import SignaturePad from '@/components/SignaturePad';
 
 const QRCodeCanvas = dynamic(
   () => import('qrcode.react').then(m => m.QRCodeCanvas),
   { ssr: false }
 );
 
-type PageState = 'form' | 'loading' | 'found' | 'not_found' | 'error';
+type PageState = 'form' | 'loading' | 'sign' | 'found' | 'not_found' | 'error';
 type EventsState = 'loading' | 'ready' | 'empty' | 'error';
 
 interface FoundResult {
@@ -33,6 +34,7 @@ interface FoundResult {
   org: string;
   isAttended: boolean;
   event: string;
+  signed: boolean;
 }
 
 const CACHE_PREFIX    = 'lookup_cache_';
@@ -55,6 +57,9 @@ export default function HomePage() {
   const [errorMsg, setErrorMsg]     = useState('');
   const [needPhone4, setNeedPhone4] = useState(false);
   const [lastResult, setLastResult] = useState<FoundResult | null>(null);
+  const [signatureData, setSignatureData] = useState<string | null>(null);
+  const [signing, setSigning]       = useState(false);
+  const [signError, setSignError]   = useState('');
   const canvasWrapRef               = useRef<HTMLDivElement>(null);
   const phone4Ref                   = useRef<HTMLInputElement>(null);
 
@@ -141,10 +146,17 @@ export default function HomePage() {
       setNeedPhone4(false);
       setResult(found);
       setLastResult(found);
-      setPageState('found');
 
-      // QR 이미지 캐시 (렌더링 직후)
-      setTimeout(() => cacheQRImage(found.token), 600);
+      if (found.signed) {
+        // 이미 서명함 → 바로 QR
+        setPageState('found');
+        setTimeout(() => cacheQRImage(found.token), 600);
+      } else {
+        // 서명 먼저 받기
+        setSignatureData(null);
+        setSignError('');
+        setPageState('sign');
+      }
     } catch {
       // 오프라인 폴백: 이전에 캐시된 데이터 사용
       const cached = loadCache(selectedEvent, trimName);
@@ -164,7 +176,43 @@ export default function HomePage() {
     if (!lastResult) return;
     setResult(lastResult);
     setErrorMsg('');
-    setPageState('found');
+    if (lastResult.signed) {
+      setPageState('found');
+      setTimeout(() => cacheQRImage(lastResult.token), 600);
+    } else {
+      setSignatureData(null);
+      setSignError('');
+      setPageState('sign');
+    }
+  }
+
+  // ── 서명 저장 → QR 발급 ──────────────────────────────────────────────
+  async function submitSignature() {
+    if (!result || !signatureData) return;
+    setSigning(true);
+    setSignError('');
+    try {
+      const res = await fetch('/api/sign', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ event: result.event, token: result.token, signature: signatureData }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setSignError(data.error ?? '서명을 저장하지 못했습니다. 다시 시도해 주세요.');
+        return;
+      }
+      const signed: FoundResult = { ...result, signed: true };
+      setResult(signed);
+      setLastResult(signed);
+      saveCache(signed.event, signed.name, signed);
+      setPageState('found');
+      setTimeout(() => cacheQRImage(signed.token), 600);
+    } catch {
+      setSignError('네트워크 오류로 서명을 저장하지 못했습니다.');
+    } finally {
+      setSigning(false);
+    }
   }
 
   function saveCache(event: string, n: string, data: FoundResult) {
@@ -196,6 +244,8 @@ export default function HomePage() {
     setErrorMsg('');
     setNeedPhone4(false);
     setPhone4('');
+    setSignatureData(null);
+    setSignError('');
     // 이름은 유지 (수정 편의)
   }
 
@@ -359,6 +409,49 @@ export default function HomePage() {
           <div className="flex flex-col items-center gap-4 py-16">
             <div className="w-12 h-12 border-4 border-primary-600 border-t-transparent rounded-full animate-spin" />
             <p className="text-gray-500">조회 중...</p>
+          </div>
+        )}
+
+        {/* ── 서명 ─────────────────────────────────────────────────────── */}
+        {pageState === 'sign' && result && (
+          <div className="w-full space-y-4 animate-[fadeIn_0.3s_ease]">
+            <div className="text-center">
+              <p className="text-xs text-gray-400 mb-1">{result.event}</p>
+              <p className="text-2xl font-bold text-gray-900">
+                {result.name} <span className="text-base font-normal text-gray-500">님</span>
+              </p>
+              <p className="text-gray-500 mt-1 text-sm">{result.org}</p>
+            </div>
+
+            <div className="bg-primary-50 rounded-xl px-4 py-3 text-sm text-primary-900 text-center font-medium">
+              아래에 서명하시면 입장 QR이 나옵니다.
+            </div>
+
+            <SignaturePad onChange={setSignatureData} />
+
+            <p className="text-xs text-gray-400 leading-relaxed">
+              입력하신 이름·소속과 서명은 <b>행사 출석부 작성 및 보관</b> 목적으로 수집·이용됩니다.
+            </p>
+
+            {signError && (
+              <div className="status-error">
+                <p className="text-sm font-medium whitespace-pre-line">{signError}</p>
+              </div>
+            )}
+
+            <button
+              onClick={submitSignature}
+              disabled={!signatureData || signing}
+              className="btn-primary w-full text-lg py-4"
+            >
+              {signing ? '저장 중...' : '서명 완료 · QR 받기'}
+            </button>
+            <button
+              onClick={handleReset}
+              className="w-full py-2 text-sm text-gray-400 hover:text-gray-600 transition-colors"
+            >
+              ← 다른 사람 조회하기
+            </button>
           </div>
         )}
 

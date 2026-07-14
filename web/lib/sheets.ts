@@ -17,7 +17,8 @@
  * I(8): printed     인쇄 완료 여부
  */
 
-import { google, sheets_v4 } from 'googleapis';
+import { google, sheets_v4, drive_v3 } from 'googleapis';
+import { Readable } from 'stream';
 import { getRedisClient } from './redis';
 
 const SHEET_ID = process.env.GOOGLE_SHEETS_ID!;
@@ -35,7 +36,12 @@ const COL = {
   IS_ATTENDED: 6, // G
   ATTENDED_AT: 7, // H
   PRINTED:     8, // I
+  // J(9): qr_link (Apps Script generateQRLinks 용, 웹앱은 사용 안 함)
+  SIGNATURE:   10, // K: 서명 이미지 드라이브 파일 ID
 } as const;
+
+// 서명 파일 ID를 기록하는 열 (K)
+const SIGNATURE_COL_A1 = 'K';
 
 export interface Attendee {
   rowIndex:    number;
@@ -48,6 +54,7 @@ export interface Attendee {
   attendedAt:  string | null;
   printed:     boolean;
   position:    string;
+  signatureFileId: string; // 서명 이미지 드라이브 파일 ID (없으면 '')
 }
 
 // ── 인메모리 캐시 (행사별) ──────────────────────────────────────────────────
@@ -60,17 +67,27 @@ function quoteSheetName(name: string): string {
   return `'${name.replace(/'/g, "''")}'`;
 }
 
-// ── Sheets 클라이언트 ──────────────────────────────────────────────────────
+// 서명 이미지를 저장할 공유 드라이브 폴더 ID
+const SIGNATURE_FOLDER_ID = process.env.GOOGLE_DRIVE_SIGNATURE_FOLDER_ID ?? '';
+
+// ── Google 클라이언트 ──────────────────────────────────────────────────────
 function getAuth() {
   return new google.auth.JWT({
     email: process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL,
     key:   process.env.GOOGLE_PRIVATE_KEY?.replace(/\\n/g, '\n'),
-    scopes: ['https://www.googleapis.com/auth/spreadsheets'],
+    scopes: [
+      'https://www.googleapis.com/auth/spreadsheets',
+      'https://www.googleapis.com/auth/drive', // 서명 이미지 업로드/조회 (공유 드라이브)
+    ],
   });
 }
 
 function getSheetsClient(): sheets_v4.Sheets {
   return google.sheets({ version: 'v4', auth: getAuth() });
+}
+
+function getDriveClient(): drive_v3.Drive {
+  return google.drive({ version: 'v3', auth: getAuth() });
 }
 
 // ── 관리/시스템 탭 판별 (이모지·공백 무관) — 이 탭들은 행사가 아님 ──────────────
@@ -154,6 +171,7 @@ function rowToAttendee(row: string[], rowIndex: number): Attendee {
     isAttended:  (row[COL.IS_ATTENDED] ?? '').toUpperCase() === 'TRUE',
     attendedAt:  row[COL.ATTENDED_AT] || null,
     printed:     (row[COL.PRINTED]    ?? '').toUpperCase() === 'TRUE',
+    signatureFileId: (row[COL.SIGNATURE] ?? '').toString().trim(),
   };
 }
 
@@ -162,7 +180,7 @@ async function fetchFromSheets(eventName: string): Promise<Attendee[]> {
   const sheets = getSheetsClient();
   const response = await sheets.spreadsheets.values.get({
     spreadsheetId: SHEET_ID,
-    range: `${quoteSheetName(eventName)}!A2:I`, // 헤더(1행) 제외
+    range: `${quoteSheetName(eventName)}!A2:K`, // 헤더(1행) 제외 (K = 서명)
   });
 
   const rows = (response.data.values as string[][] | null) ?? [];
@@ -282,6 +300,78 @@ export async function markPrinted(eventName: string, token: string): Promise<voi
   });
 
   invalidateCache(eventName);
+}
+
+// ── 서명 저장 (공유 드라이브 업로드 + 시트 K열에 파일 ID 기록) ─────────────────
+export type SaveSignatureResult =
+  | { status: 'ok'; fileId: string }
+  | { status: 'not_found' }
+  | { status: 'not_configured' };
+
+/** dataURI(data:image/png;base64,...)를 PNG로 디코드 */
+function decodeDataUri(dataUri: string): { buffer: Buffer; mime: string } | null {
+  const m = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/.exec(dataUri.trim());
+  if (!m) return null;
+  return { mime: m[1], buffer: Buffer.from(m[2], 'base64') };
+}
+
+/** 파일명 안전화 (경로 문자 제거) */
+function safeFileNamePart(s: string): string {
+  return (s || '').replace(/[\\/:*?"<>|\r\n]/g, '').slice(0, 40).trim() || '무명';
+}
+
+export async function saveSignature(
+  eventName: string,
+  token: string,
+  dataUri: string,
+): Promise<SaveSignatureResult> {
+  if (!SIGNATURE_FOLDER_ID) return { status: 'not_configured' };
+
+  const decoded = decodeDataUri(dataUri);
+  if (!decoded) return { status: 'not_found' }; // 잘못된 형식 — 호출부에서 400 처리
+
+  const list = await getAllAttendees(eventName);
+  const a = list.find(x => x.qrToken === token);
+  if (!a) return { status: 'not_found' };
+
+  const drive = getDriveClient();
+  const fileName = `${safeFileNamePart(a.name)}_${a.phoneLast4 || '0000'}_${token.slice(0, 8)}.png`;
+
+  const created = await drive.files.create({
+    requestBody: { name: fileName, parents: [SIGNATURE_FOLDER_ID] },
+    media: { mimeType: decoded.mime, body: Readable.from(decoded.buffer) },
+    fields: 'id',
+    supportsAllDrives: true,
+  });
+  const fileId = created.data.id ?? '';
+
+  // 시트 K열에 파일 ID 기록
+  const sheets = getSheetsClient();
+  await sheets.spreadsheets.values.update({
+    spreadsheetId: SHEET_ID,
+    range: `${quoteSheetName(eventName)}!${SIGNATURE_COL_A1}${a.rowIndex}`,
+    valueInputOption: 'RAW',
+    requestBody: { values: [[fileId]] },
+  });
+
+  invalidateCache(eventName);
+  return { status: 'ok', fileId };
+}
+
+/** 드라이브에서 서명 이미지를 받아 data URI 로 반환 (출석부 인쇄용). 실패 시 null */
+export async function fetchSignatureDataUri(fileId: string): Promise<string | null> {
+  if (!fileId) return null;
+  try {
+    const drive = getDriveClient();
+    const res = await drive.files.get(
+      { fileId, alt: 'media', supportsAllDrives: true },
+      { responseType: 'arraybuffer' }
+    );
+    const buf = Buffer.from(res.data as ArrayBuffer);
+    return `data:image/png;base64,${buf.toString('base64')}`;
+  } catch {
+    return null;
+  }
 }
 
 // ── 캐시 무효화 ───────────────────────────────────────────────────────────
