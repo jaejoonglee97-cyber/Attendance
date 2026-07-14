@@ -199,8 +199,7 @@ export default function HomePage() {
       });
       const data = await res.json();
       if (!res.ok) {
-        const detail = data.detail ? `\n(원인: ${data.detail})` : '';
-        setSignError((data.error ?? '서명을 저장하지 못했습니다. 다시 시도해 주세요.') + detail);
+        setSignError(data.error ?? '서명을 저장하지 못했습니다. 다시 시도해 주세요.');
         return;
       }
       const signed: FoundResult = { ...result, signed: true };
