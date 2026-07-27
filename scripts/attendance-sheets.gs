@@ -415,6 +415,8 @@ function applyEventHeaders_(sheet) {
   sheet.setFrozenRows(1);
   sheet.getRange('E:E').setNumberFormat('@'); // phone_last4 앞자리 0 보존
   sheet.setColumnWidth(6, 250); // qr_token 넓게
+  // L열: 웹앱이 서명 이미지를 통째로 텍스트(수만 자)로 저장하는 칸 — 기본으로 숨김
+  sheet.hideColumns(12);
 }
 
 /** 🎪 행사목록 시트 확보 (없으면 생성) */
