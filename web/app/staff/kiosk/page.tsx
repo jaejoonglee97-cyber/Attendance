@@ -85,6 +85,7 @@ function KioskInner() {
   const [exitPin, setExitPin] = useState('');
   const [exitError, setExitError] = useState('');
   const [exitBusy, setExitBusy] = useState(false);
+  const [staffUnlocked, setStaffUnlocked] = useState(false);
 
   const token = () => {
     try { return localStorage.getItem(TOKEN_KEY); } catch { return null; }
@@ -132,6 +133,10 @@ function KioskInner() {
     try { stored = localStorage.getItem(SELECTED_EVENT_KEY) ?? ''; } catch { /* 무시 */ }
 
     const pick = fromQuery || stored;
+
+    // 행사 변경 메뉴에서 쓸 수 있도록, 어떤 경로로 들어왔든 전체 행사 목록도 받아둔다
+    fetch('/api/events').then(r => r.json()).then(d => setEvents(d.events ?? [])).catch(() => {});
+
     if (pick) { setEvent(pick); loadList(pick); return; }
 
     (async () => {
@@ -149,6 +154,19 @@ function KioskInner() {
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  /** 스태프 메뉴에서 다른 행사로 전환 */
+  function switchEvent(ev: string) {
+    setEvent(ev);
+    setRows([]);
+    setQuery('');
+    setChoseong(null);
+    try { localStorage.setItem(SELECTED_EVENT_KEY, ev); } catch { /* 무시 */ }
+    router.replace(`/staff/kiosk?event=${encodeURIComponent(ev)}`);
+    setView('loading');
+    loadList(ev, true);
+    closeStaffMenu();
+  }
 
   // ── 완료·이미완료 화면 자동 복귀 ────────────────────────────────────────────
   useEffect(() => {
@@ -321,8 +339,10 @@ function KioskInner() {
     setRegName(''); setRegOrg(''); setRegPosition(''); setRegPhone4('');
   }
 
-  // ── 종료 (PIN 재확인) ──────────────────────────────────────────────────────
-  async function submitExit(e: React.FormEvent) {
+  // ── 스태프 메뉴 (PIN 확인 후 열림) ──────────────────────────────────────────
+  // 출석부는 전원의 이름·소속·서명이 담기므로 참석자에게 노출되지 않도록
+  // 반드시 PIN 뒤에 둔다.
+  async function submitStaffPin(e: React.FormEvent) {
     e.preventDefault();
     setExitBusy(true);
     setExitError('');
@@ -332,15 +352,31 @@ function KioskInner() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ pin: exitPin }),
       });
-      if (!res.ok) { setExitError('PIN이 올바르지 않습니다.'); return; }
-      try { localStorage.removeItem(MODE_KEY); } catch { /* 무시 */ }
-      router.replace('/staff?mode=choose');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { setExitError(data.error ?? 'PIN이 올바르지 않습니다.'); return; }
+      // 토큰도 갱신해 둔다 (만료 임박 상태에서 출석부가 401 나는 것을 방지)
+      if (data.token) {
+        try { localStorage.setItem(TOKEN_KEY, data.token); } catch { /* 무시 */ }
+      }
+      setStaffUnlocked(true);
     } catch {
       setExitError('네트워크 오류가 발생했습니다.');
     } finally {
       setExitBusy(false);
       setExitPin('');
     }
+  }
+
+  function closeStaffMenu() {
+    setExitOpen(false);
+    setStaffUnlocked(false);
+    setExitPin('');
+    setExitError('');
+  }
+
+  function leaveKiosk() {
+    try { localStorage.removeItem(MODE_KEY); } catch { /* 무시 */ }
+    router.replace('/staff?mode=choose');
   }
 
   // ── 재로그인 (토큰 만료 시 이 화면에서 바로) ────────────────────────────────
@@ -455,45 +491,85 @@ function KioskInner() {
             ↻ 새로고침
           </button>
           <button
-            onClick={() => { setExitOpen(true); setExitError(''); }}
+            onClick={() => { setExitOpen(true); setStaffUnlocked(false); setExitError(''); }}
             className="text-xs text-primary-300 hover:text-white border border-primary-600 rounded-lg px-2 py-1"
           >
-            종료
+            🔒 스태프
           </button>
         </div>
       </header>
 
-      {/* 종료 PIN 게이트 */}
+      {/* 스태프 메뉴 — PIN 확인 후 출석부 인쇄·종료 */}
       {exitOpen && (
         <div className="bg-white border-b-2 border-primary-200 px-6 py-4">
-          <form onSubmit={submitExit} className="max-w-md mx-auto flex items-end gap-3">
-            <div className="flex-1">
-              <label className="block text-xs font-semibold text-gray-500 mb-1">
-                스태프 PIN을 입력하면 종료됩니다
-              </label>
-              <input
-                type="password"
-                inputMode="numeric"
-                value={exitPin}
-                onChange={(e) => setExitPin(e.target.value)}
-                maxLength={8}
-                autoFocus
-                className="w-full border-2 border-gray-200 rounded-xl px-4 py-3 text-center text-xl tracking-widest
-                           focus:border-primary-500 focus:outline-none"
-              />
-              {exitError && <p className="text-red-500 text-sm mt-1">{exitError}</p>}
+          {!staffUnlocked ? (
+            <form onSubmit={submitStaffPin} className="max-w-md mx-auto flex items-end gap-3">
+              <div className="flex-1">
+                <label className="block text-xs font-semibold text-gray-500 mb-1">
+                  스태프 PIN을 입력하세요 (출석부 인쇄 · 종료)
+                </label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  value={exitPin}
+                  onChange={(e) => setExitPin(e.target.value)}
+                  maxLength={8}
+                  autoFocus
+                  className="w-full border-2 border-gray-200 rounded-xl px-4 py-3 text-center text-xl tracking-widest
+                             focus:border-primary-500 focus:outline-none"
+                />
+                {exitError && <p className="text-red-500 text-sm mt-1">{exitError}</p>}
+              </div>
+              <button type="submit" disabled={exitBusy || exitPin.length < 4} className="btn-primary py-3">
+                {exitBusy ? '확인 중…' : '확인'}
+              </button>
+              <button type="button" onClick={closeStaffMenu} className="btn-secondary py-3">
+                취소
+              </button>
+            </form>
+          ) : (
+            <div className="max-w-2xl mx-auto space-y-4">
+              <p className="text-xs font-semibold text-gray-500">스태프 메뉴</p>
+
+              <div className="flex flex-wrap gap-3">
+                <a
+                  href={`/staff/roster?event=${encodeURIComponent(event)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn-primary py-3 px-5"
+                >
+                  📋 출석부 인쇄 · PDF 저장
+                </a>
+                <button onClick={leaveKiosk} className="btn-secondary py-3 px-5">
+                  🖨️ 모드 변경 (스태프 화면)
+                </button>
+                <a href="/" className="btn-secondary py-3 px-5">
+                  🏠 홈으로
+                </a>
+                <button onClick={closeStaffMenu} className="btn-secondary py-3 px-5">
+                  ✕ 닫고 키오스크 계속
+                </button>
+              </div>
+
+              {events.length > 1 && (
+                <div>
+                  <label className="block text-xs font-semibold text-gray-500 mb-1">다른 행사로 전환</label>
+                  <select
+                    value={event}
+                    onChange={(e) => switchEvent(e.target.value)}
+                    className="w-full border-2 border-gray-200 rounded-xl px-4 py-3 bg-white
+                               focus:border-primary-500 focus:outline-none"
+                  >
+                    {events.map(ev => <option key={ev} value={ev}>{ev}</option>)}
+                  </select>
+                </div>
+              )}
+
+              <p className="text-xs text-gray-400">
+                출석부는 새 창에서 열립니다. 인쇄가 끝나면 그 창을 닫고 <b>닫고 키오스크 계속</b>을 누르세요.
+              </p>
             </div>
-            <button type="submit" disabled={exitBusy || exitPin.length < 4} className="btn-primary py-3">
-              {exitBusy ? '확인 중…' : '종료'}
-            </button>
-            <button
-              type="button"
-              onClick={() => { setExitOpen(false); setExitPin(''); setExitError(''); }}
-              className="btn-secondary py-3"
-            >
-              취소
-            </button>
-          </form>
+          )}
         </div>
       )}
 

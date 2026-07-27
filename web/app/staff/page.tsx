@@ -457,9 +457,23 @@ export default function StaffPage() {
             </button>
           </div>
 
+          {/* 출석부는 모드와 무관하게 여기서도 바로 인쇄 */}
+          {selectedEvent && (
+            <a
+              href={`/staff/roster?event=${encodeURIComponent(selectedEvent)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="mt-6 flex items-center justify-between bg-primary-800 text-white rounded-xl px-4 py-3
+                         hover:bg-primary-700 transition-colors"
+            >
+              <span className="text-sm font-semibold">📋 출석부 인쇄 · PDF 저장</span>
+              <span className="text-lg">›</span>
+            </a>
+          )}
+
           <button
             onClick={handleLogout}
-            className="w-full text-center text-primary-300 hover:text-white text-sm mt-8 py-2"
+            className="w-full text-center text-primary-300 hover:text-white text-sm mt-4 py-2"
           >
             로그아웃
           </button>
