@@ -58,6 +58,7 @@ function KioskInner() {
   const [rows, setRows] = useState<KioskRow[]>([]);
   const [view, setView] = useState<View>('loading');
   const [error, setError] = useState('');
+  const [needLogin, setNeedLogin] = useState(false);
 
   const [query, setQuery] = useState('');
   const [choseong, setChoseong] = useState<string | null>(null);
@@ -89,15 +90,27 @@ function KioskInner() {
     try { return localStorage.getItem(TOKEN_KEY); } catch { return null; }
   };
 
+  /** 토큰이 만료·무효(401)면 지우고 PIN 화면으로 보낸다 */
+  const handleAuthExpired = useCallback(() => {
+    try {
+      localStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(MODE_KEY); // 자동 복귀 루프 방지
+    } catch { /* 무시 */ }
+    setNeedLogin(true);
+    setError('로그인이 만료되었습니다. 스태프 PIN을 다시 입력해 주세요.');
+    setView('error');
+  }, []);
+
   // ── 명단 로드 ──────────────────────────────────────────────────────────────
   const loadList = useCallback(async (ev: string, refresh = false) => {
     const t = token();
-    if (!t) { setError('스태프 로그인이 필요합니다.'); setView('error'); return; }
+    if (!t) { setNeedLogin(true); setError('스태프 로그인이 필요합니다.'); setView('error'); return; }
     try {
       const res = await fetch(
         `/api/kiosk/attendees?event=${encodeURIComponent(ev)}${refresh ? '&refresh=true' : ''}`,
         { headers: { Authorization: `Bearer ${t}` } }
       );
+      if (res.status === 401) { handleAuthExpired(); return; }
       const data = await res.json();
       if (!res.ok) { setError(data.error ?? '명단을 불러오지 못했습니다.'); setView('error'); return; }
       setRows(data.attendees ?? []);
@@ -106,12 +119,13 @@ function KioskInner() {
       setError('네트워크 오류가 발생했습니다. 인터넷 연결을 확인해 주세요.');
       setView('error');
     }
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [handleAuthExpired]);
 
   // ── 행사 결정 → 명단 로드 ──────────────────────────────────────────────────
   useEffect(() => {
     const t = token();
-    if (!t) { setError('스태프 로그인이 필요합니다.'); setView('error'); return; }
+    if (!t) { setNeedLogin(true); setError('스태프 로그인이 필요합니다.'); setView('error'); return; }
 
     const fromQuery = sp.get('event')?.trim() ?? '';
     let stored = '';
@@ -211,6 +225,7 @@ function KioskInner() {
           event, rowId: selected.rowId, name: selected.name, signature: signatureData,
         }),
       });
+      if (res.status === 401) { handleAuthExpired(); return; }
       const data = await res.json();
 
       if (res.status === 409) {                       // 명단이 바뀜
@@ -262,6 +277,7 @@ function KioskInner() {
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${t}` },
         body: JSON.stringify({ event, name, org, position: regPosition.trim(), phone4: regPhone4 }),
       });
+      if (res.status === 401) { handleAuthExpired(); return; }
       const data = await res.json();
 
       if (res.status === 409 && data.status === 'duplicate') {
@@ -327,6 +343,37 @@ function KioskInner() {
     }
   }
 
+  // ── 재로그인 (토큰 만료 시 이 화면에서 바로) ────────────────────────────────
+  async function submitRelogin(e: React.FormEvent) {
+    e.preventDefault();
+    setExitBusy(true);
+    setExitError('');
+    try {
+      const res = await fetch('/api/auth/staff', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: exitPin }),
+      });
+      const data = await res.json();
+      if (!res.ok) { setExitError(data.error ?? 'PIN이 올바르지 않습니다.'); return; }
+      try {
+        localStorage.setItem(TOKEN_KEY, data.token);
+        localStorage.setItem(MODE_KEY, 'kiosk');
+      } catch { /* 무시 */ }
+      setNeedLogin(false);
+      setError('');
+      setView('loading');
+      const ev = event || sp.get('event')?.trim() || '';
+      if (ev) { setEvent(ev); loadList(ev, true); }
+      else { window.location.reload(); }
+    } catch {
+      setExitError('네트워크 오류가 발생했습니다.');
+    } finally {
+      setExitBusy(false);
+      setExitPin('');
+    }
+  }
+
   // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
   if (view === 'loading') {
     return (
@@ -340,18 +387,47 @@ function KioskInner() {
   if (view === 'error') {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gray-50 px-6">
-        <div className="card max-w-md text-center space-y-4">
-          <p className="text-lg font-bold text-gray-900">화면을 열 수 없습니다</p>
-          <p className="text-gray-600 whitespace-pre-line">{error}</p>
-          {events.length > 1 && (
-            <select
-              value={event}
-              onChange={(e) => { setEvent(e.target.value); setView('loading'); loadList(e.target.value); }}
-              className="w-full border-2 border-gray-200 rounded-xl px-4 py-3"
-            >
-              {events.map(ev => <option key={ev} value={ev}>{ev}</option>)}
-            </select>
+        <div className="card max-w-md w-full text-center space-y-4">
+          <p className="text-lg font-bold text-gray-900">
+            {needLogin ? '스태프 PIN을 입력해 주세요' : '화면을 열 수 없습니다'}
+          </p>
+          <p className="text-gray-600 whitespace-pre-line text-sm">{error}</p>
+
+          {/* 토큰 만료·미로그인이면 이 화면에서 바로 다시 로그인 */}
+          {needLogin ? (
+            <form onSubmit={submitRelogin} className="space-y-3">
+              <input
+                type="password"
+                inputMode="numeric"
+                value={exitPin}
+                onChange={(e) => setExitPin(e.target.value)}
+                placeholder="PIN 입력"
+                maxLength={8}
+                autoFocus
+                className="w-full border-2 border-gray-200 rounded-xl px-4 py-3 text-center text-2xl
+                           tracking-widest focus:border-primary-500 focus:outline-none"
+              />
+              {exitError && <p className="text-red-500 text-sm">{exitError}</p>}
+              <button
+                type="submit"
+                disabled={exitBusy || exitPin.length < 4}
+                className="btn-primary w-full"
+              >
+                {exitBusy ? '확인 중…' : '키오스크 열기'}
+              </button>
+            </form>
+          ) : (
+            events.length > 1 && (
+              <select
+                value={event}
+                onChange={(e) => { setEvent(e.target.value); setView('loading'); loadList(e.target.value); }}
+                className="w-full border-2 border-gray-200 rounded-xl px-4 py-3"
+              >
+                {events.map(ev => <option key={ev} value={ev}>{ev}</option>)}
+              </select>
+            )
           )}
+
           <button onClick={() => router.replace('/staff?mode=choose')} className="btn-secondary w-full">
             스태프 화면으로
           </button>
