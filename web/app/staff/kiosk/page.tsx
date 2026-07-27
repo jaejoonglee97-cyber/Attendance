@@ -262,11 +262,12 @@ function KioskInner() {
         return;
       }
 
+      // 해당 행만 로컬에서 갱신 — 매번 전체(150여 명)를 다시 읽지 않는다.
+      // 전체 동기화는 ↻ 새로고침 / 행사 전환 때만.
       patchRow(selected.rowId, { signed: true, isAttended: true, attendedAt: data.attendedAt });
       setDoneInfo({ name: data.name ?? selected.name, at: hhmm(data.attendedAt) });
       setSignatureData(null);
       setView('done');
-      loadList(event, true);                           // 배경 동기화
     } catch {
       setSaveError('네트워크 오류로 저장하지 못했습니다. 다시 시도해 주세요.');
     } finally {
@@ -302,7 +303,8 @@ function KioskInner() {
         // 이미 명단에 있음 → 그 사람으로 진행
         await loadList(event, true);
         const row: KioskRow = {
-          rowId: data.rowId, rowIndex: 0, name: data.name, org: data.org ?? org,
+          rowId: data.rowId, rowIndex: Number(data.rowIndex) || 0,
+          name: data.name, org: data.org ?? org,
           position: data.position ?? '', isAttended: !!data.isAttended,
           attendedAt: data.attendedAt ?? null, signed: !!data.signed,
         };
@@ -319,7 +321,7 @@ function KioskInner() {
       if (!res.ok) { setRegError(data.error ?? '추가하지 못했습니다.'); return; }
 
       const row: KioskRow = {
-        rowId: data.rowId, rowIndex: 0, name, org,
+        rowId: data.rowId, rowIndex: Number(data.rowIndex) || 0, name, org,
         position: regPosition.trim(), isAttended: false, attendedAt: null, signed: false,
       };
       clearRegisterForm();

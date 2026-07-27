@@ -49,6 +49,7 @@ export async function POST(request: NextRequest) {
         {
           status:     'duplicate',
           rowId:      result.attendee.rowId,
+          rowIndex:   result.attendee.rowIndex,
           name:       result.attendee.name,
           org:        result.attendee.org,
           position:   result.attendee.position,
@@ -60,7 +61,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    return NextResponse.json({ status: 'ok', rowId: result.rowId, name });
+    return NextResponse.json({ status: 'ok', rowId: result.rowId, rowIndex: result.rowIndex, name });
   } catch (error) {
     console.error('[kiosk/register] 오류:', error);
     return NextResponse.json(

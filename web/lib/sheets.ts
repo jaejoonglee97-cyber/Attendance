@@ -72,23 +72,34 @@ function quoteSheetName(name: string): string {
 const SIGNATURE_FOLDER_ID = process.env.GOOGLE_DRIVE_SIGNATURE_FOLDER_ID ?? '';
 
 // ── Google 클라이언트 ──────────────────────────────────────────────────────
+// ⚠️ 클라이언트를 매번 새로 만들면 그때마다 액세스 토큰을 새로 발급받아
+//    호출당 수백 ms가 더 든다. 모듈 수준에서 재사용해 토큰 캐시(1시간)를 살린다.
+let authClient: InstanceType<typeof google.auth.JWT> | null = null;
+let sheetsClient: sheets_v4.Sheets | null = null;
+let driveClient: drive_v3.Drive | null = null;
+
 function getAuth() {
-  return new google.auth.JWT({
-    email: process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL,
-    key:   process.env.GOOGLE_PRIVATE_KEY?.replace(/\\n/g, '\n'),
-    scopes: [
-      'https://www.googleapis.com/auth/spreadsheets',
-      'https://www.googleapis.com/auth/drive', // 서명 이미지 업로드/조회 (공유 드라이브)
-    ],
-  });
+  if (!authClient) {
+    authClient = new google.auth.JWT({
+      email: process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL,
+      key:   process.env.GOOGLE_PRIVATE_KEY?.replace(/\\n/g, '\n'),
+      scopes: [
+        'https://www.googleapis.com/auth/spreadsheets',
+        'https://www.googleapis.com/auth/drive', // 서명 이미지 업로드/조회 (공유 드라이브)
+      ],
+    });
+  }
+  return authClient;
 }
 
 function getSheetsClient(): sheets_v4.Sheets {
-  return google.sheets({ version: 'v4', auth: getAuth() });
+  if (!sheetsClient) sheetsClient = google.sheets({ version: 'v4', auth: getAuth() });
+  return sheetsClient;
 }
 
 function getDriveClient(): drive_v3.Drive {
-  return google.drive({ version: 'v3', auth: getAuth() });
+  if (!driveClient) driveClient = google.drive({ version: 'v3', auth: getAuth() });
+  return driveClient;
 }
 
 // ── 관리/시스템 탭 판별 (이모지·공백 무관) — 이 탭들은 행사가 아님 ──────────────
@@ -422,19 +433,20 @@ export async function checkInWithSignature(
     if (!decoded) return { status: 'bad_signature' };
   }
 
-  // 강제 새로고침 — 5분 캐시로 인한 이중 서명·엉뚱한 행 쓰기를 원천 차단
+  // 강제 새로고침 — 5분 캐시로 인한 이중 서명·엉뚱한 행 쓰기를 원천 차단.
+  // (전체 읽기와 한 행 읽기의 실측 차이가 없어 — 둘 다 ~330ms — 단순한 쪽을 택한다)
   const list = await getAllAttendees(eventName, true);
 
   const wantId   = (ref.rowId ?? '').toString().trim();
   const wantName = normName(ref.name ?? '');
-  let hits = list.filter(a => (a.rowId ?? '').toString().trim() === wantId);
+  let hits = list.filter(x => (x.rowId ?? '').toString().trim() === wantId);
   if (hits.length === 0) return { status: 'not_found' };
   if (hits.length > 1) {
-    hits = hits.filter(a => normName(a.name) === wantName);
+    hits = hits.filter(x => normName(x.name) === wantName);
     if (hits.length !== 1) return { status: 'ambiguous' };
   }
+  if (normName(hits[0].name) !== wantName) return { status: 'not_found' };
   const a = hits[0];
-  if (normName(a.name) !== wantName) return { status: 'not_found' };
 
   // 이미 서명 완료 → 서명은 다시 받지 않는다(덮어쓰기 없음).
   // 단 휴대폰에서 서명만 하고 스캔되지 않은 사람은 출석 칸이 비어 있으므로,
