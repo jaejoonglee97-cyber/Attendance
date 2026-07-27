@@ -5,14 +5,16 @@
  *
  * 기능:
  * 1. PIN 로그인 (JWT 토큰 발급 → localStorage 저장)
- * 2. 행사 선택 (오프라인 캐시 대상 지정용 — 온라인 스캔은 QR에 담긴 행사로 자동 처리)
- * 3. QR 스캔 → /api/scan 호출 → 결과 표시
- * 4. 오프라인 명단 사전 동기화
- * 5. 재인쇄 버튼
- * 6. Print Bridge 상태 표시
+ * 2. 모드 선택 — 라벨프린터 사용(QR 스캔) / 미사용(태블릿 서명 키오스크)
+ * 3. 행사 선택 (오프라인 캐시 대상 지정용 — 온라인 스캔은 QR에 담긴 행사로 자동 처리)
+ * 4. QR 스캔 → /api/scan 호출 → 결과 표시
+ * 5. 오프라인 명단 사전 동기화
+ * 6. 재인쇄 버튼
+ * 7. Print Bridge 상태 표시
  */
 
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { useRouter } from 'next/navigation';
 import dynamic from 'next/dynamic';
 
 const Scanner = dynamic(() => import('@/components/Scanner'), {
@@ -48,6 +50,9 @@ function formatAttendedTime(v: string): string {
 }
 const OFFLINE_DB_EVENT_KEY = 'offline_attendees_event';
 const SELECTED_EVENT_KEY = 'staff_selected_event';
+const MODE_KEY = 'staff_mode';
+
+type StaffMode = 'scan' | 'kiosk';
 
 /** QR 스캔 텍스트(URL 또는 UUID)에서 token·event를 함께 추출 */
 function extractTokenAndEvent(text: string): { token: string; event?: string } | null {
@@ -79,6 +84,9 @@ export default function StaffPage() {
   const [events, setEvents] = useState<string[]>([]);
   const [selectedEvent, setSelectedEvent] = useState('');
 
+  const [mode, setMode] = useState<StaffMode | null>(null);
+  const router = useRouter();
+
   const [scannerActive, setScannerActive] = useState(false);
   const [scanResult, setScanResult] = useState<ScanResult | null>(null);
   const [manualToken, setManualToken] = useState('');
@@ -95,26 +103,47 @@ export default function StaffPage() {
     }
   }, [scanResult]);
 
-  // ── 인증 토큰 복원 ─────────────────────────────────────────────────────────
+  // ── 인증 토큰 · 모드 복원 ──────────────────────────────────────────────────
+  // 키오스크 모드로 저장돼 있으면 태블릿이 새로고침·재부팅 후 자동으로 복귀한다.
+  // (?mode=choose 가 스태프의 탈출구 — useSearchParams 를 쓰면 이 페이지에도
+  //  Suspense 래퍼가 필요해지므로 클라이언트 전용 효과에서 직접 읽는다)
   useEffect(() => {
     const stored = localStorage.getItem(TOKEN_KEY);
     if (stored) setAuthToken(stored);
+
+    const storedMode = localStorage.getItem(MODE_KEY);
+    const wantChoose = new URLSearchParams(window.location.search).get('mode') === 'choose';
+
+    if (storedMode === 'kiosk' && stored && !wantChoose) {
+      let ev = '';
+      try { ev = localStorage.getItem(SELECTED_EVENT_KEY) ?? ''; } catch { /* 무시 */ }
+      router.replace('/staff/kiosk' + (ev ? `?event=${encodeURIComponent(ev)}` : ''));
+      return;
+    }
+    if (storedMode === 'scan' && !wantChoose) setMode('scan');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // ── 로그인 후 초기화 ───────────────────────────────────────────────────────
   useEffect(() => {
     if (!authToken) return;
-    checkPrintBridge();
     fetchEvents();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authToken]);
 
-  // 행사 선택이 바뀔 때마다 그 행사 기준으로 오프라인 명단 재동기화
+  // 프린터 상태는 라벨프린터 모드에서만 확인 (키오스크에서 불필요한 경고 방지)
   useEffect(() => {
-    if (!authToken || !selectedEvent) return;
+    if (!authToken || mode !== 'scan') return;
+    checkPrintBridge();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authToken, mode]);
+
+  // 행사 선택이 바뀔 때마다 그 행사 기준으로 오프라인 명단 재동기화 (스캔 모드 전용)
+  useEffect(() => {
+    if (!authToken || !selectedEvent || mode !== 'scan') return;
     prefetchOfflineData(selectedEvent);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authToken, selectedEvent]);
+  }, [authToken, selectedEvent, mode]);
 
   // ── PIN 로그인 ─────────────────────────────────────────────────────────────
   async function handleLogin(e: React.FormEvent) {
@@ -147,7 +176,34 @@ export default function StaffPage() {
 
   function handleLogout() {
     localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(MODE_KEY);
     setAuthToken(null);
+    setMode(null);
+    setScannerActive(false);
+    setScanResult(null);
+  }
+
+  // ── 모드 선택 ──────────────────────────────────────────────────────────────
+  function chooseScanMode() {
+    try { localStorage.setItem(MODE_KEY, 'scan'); } catch { /* 무시 */ }
+    setMode('scan');
+  }
+
+  function chooseKioskMode() {
+    try {
+      localStorage.setItem(MODE_KEY, 'kiosk');
+      // 이 태블릿이 전에 스캔 콘솔로 쓰였다면 오프라인 캐시에 전원의 qr_token 이
+      // 남아 있다 — 참석자가 만지는 기기이므로 반드시 지운다.
+      localStorage.removeItem(OFFLINE_DB_KEY);
+      localStorage.removeItem(OFFLINE_DB_KEY + '_ts');
+      localStorage.removeItem(OFFLINE_DB_EVENT_KEY);
+    } catch { /* 무시 */ }
+    router.push('/staff/kiosk' + (selectedEvent ? `?event=${encodeURIComponent(selectedEvent)}` : ''));
+  }
+
+  function resetMode() {
+    try { localStorage.removeItem(MODE_KEY); } catch { /* 무시 */ }
+    setMode(null);
     setScannerActive(false);
     setScanResult(null);
   }
@@ -333,6 +389,86 @@ export default function StaffPage() {
   }
 
   // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  // 모드 선택 화면 (라벨프린터 사용 / 미사용)
+  // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  if (mode === null) {
+    return (
+      <main className="min-h-screen bg-primary-900 px-4 py-10">
+        <div className="max-w-md mx-auto">
+          <div className="text-center mb-8">
+            <p className="text-xs font-medium text-primary-300 mb-1 tracking-widest">
+              서울특별시사회복지사협회
+            </p>
+            <h1 className="text-2xl font-bold text-white mb-1">출석 방식 선택</h1>
+            <p className="text-primary-200 text-sm">어떻게 출석을 받으시겠어요?</p>
+          </div>
+
+          {/* 행사 선택 (2개 이상일 때만) */}
+          {events.length > 1 && (
+            <div className="card mb-4">
+              <label className="block text-sm font-medium text-gray-700 mb-1">행사</label>
+              <select
+                value={selectedEvent}
+                onChange={(e) => handleEventChange(e.target.value)}
+                className="w-full border-2 border-gray-200 rounded-xl px-4 py-3 text-base bg-white
+                           focus:border-primary-500 focus:outline-none"
+              >
+                {events.map(ev => <option key={ev} value={ev}>{ev}</option>)}
+              </select>
+            </div>
+          )}
+          {events.length === 1 && (
+            <p className="text-center text-primary-200 text-sm mb-4">{selectedEvent}</p>
+          )}
+
+          <div className="space-y-4">
+            <button
+              onClick={chooseScanMode}
+              className="card w-full text-left hover:ring-2 hover:ring-primary-400 transition-shadow"
+            >
+              <div className="flex items-start gap-4">
+                <span className="text-4xl flex-shrink-0">🖨️</span>
+                <div>
+                  <p className="text-lg font-bold text-gray-900">라벨프린터 사용</p>
+                  <p className="text-sm text-gray-500 mt-1 leading-relaxed">
+                    참가자 QR을 스캔해 출석 처리하고 명찰을 인쇄합니다.
+                    <br />프린터가 연결된 PC에서 사용하세요.
+                  </p>
+                </div>
+              </div>
+            </button>
+
+            <button
+              onClick={chooseKioskMode}
+              disabled={!selectedEvent}
+              className="card w-full text-left hover:ring-2 hover:ring-primary-400 transition-shadow
+                         disabled:opacity-50"
+            >
+              <div className="flex items-start gap-4">
+                <span className="text-4xl flex-shrink-0">✍️</span>
+                <div>
+                  <p className="text-lg font-bold text-gray-900">라벨프린터 미사용</p>
+                  <p className="text-sm text-gray-500 mt-1 leading-relaxed">
+                    태블릿을 놓아두면 참석자가 직접 이름을 찾아 서명합니다.
+                    <br />프린터가 필요 없습니다.
+                  </p>
+                </div>
+              </div>
+            </button>
+          </div>
+
+          <button
+            onClick={handleLogout}
+            className="w-full text-center text-primary-300 hover:text-white text-sm mt-8 py-2"
+          >
+            로그아웃
+          </button>
+        </div>
+      </main>
+    );
+  }
+
+  // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
   // 스태프 메인 화면
   // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
   return (
@@ -357,6 +493,9 @@ export default function StaffPage() {
                printBridgeStatus === 'offline' ? '프린터 오프라인' : '프린터 확인 중'}
             </span>
           </div>
+          <button onClick={resetMode} className="text-xs text-primary-200 hover:text-white">
+            모드 변경
+          </button>
           <button onClick={handleLogout} className="text-xs text-primary-200 hover:text-white">
             로그아웃
           </button>

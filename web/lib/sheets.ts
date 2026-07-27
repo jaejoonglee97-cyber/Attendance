@@ -19,6 +19,7 @@
 
 import { google, sheets_v4, drive_v3 } from 'googleapis';
 import { Readable } from 'stream';
+import { randomUUID } from 'crypto';
 import { getRedisClient } from './redis';
 
 const SHEET_ID = process.env.GOOGLE_SHEETS_ID!;
@@ -320,6 +321,31 @@ function safeFileNamePart(s: string): string {
   return (s || '').replace(/[\\/:*?"<>|\r\n]/g, '').slice(0, 40).trim() || '무명';
 }
 
+/**
+ * 서명 PNG를 공유 드라이브에 업로드하고 파일 ID를 반환.
+ * saveSignature 와 checkInWithSignature 가 공유한다.
+ */
+async function uploadSignaturePng(
+  a: Attendee,
+  decoded: { buffer: Buffer; mime: string },
+): Promise<string> {
+  const drive = getDriveClient();
+  const fileName =
+    `${safeFileNamePart(a.name)}_${a.phoneLast4 || '0000'}_${a.qrToken.slice(0, 8)}.png`;
+  try {
+    const created = await drive.files.create({
+      requestBody: { name: fileName, parents: [SIGNATURE_FOLDER_ID] },
+      media: { mimeType: decoded.mime, body: Readable.from(decoded.buffer) },
+      fields: 'id',
+      supportsAllDrives: true,
+    });
+    return created.data.id ?? '';
+  } catch (err) {
+    console.error('[signature] 드라이브 업로드 실패:', err);
+    throw new Error('DRIVE_UPLOAD: ' + (err instanceof Error ? err.message : String(err)));
+  }
+}
+
 export async function saveSignature(
   eventName: string,
   token: string,
@@ -334,22 +360,7 @@ export async function saveSignature(
   const a = list.find(x => x.qrToken === token);
   if (!a) return { status: 'not_found' };
 
-  const drive = getDriveClient();
-  const fileName = `${safeFileNamePart(a.name)}_${a.phoneLast4 || '0000'}_${token.slice(0, 8)}.png`;
-
-  let fileId = '';
-  try {
-    const created = await drive.files.create({
-      requestBody: { name: fileName, parents: [SIGNATURE_FOLDER_ID] },
-      media: { mimeType: decoded.mime, body: Readable.from(decoded.buffer) },
-      fields: 'id',
-      supportsAllDrives: true,
-    });
-    fileId = created.data.id ?? '';
-  } catch (err) {
-    console.error('[saveSignature] 드라이브 업로드 실패:', err);
-    throw new Error('DRIVE_UPLOAD: ' + (err instanceof Error ? err.message : String(err)));
-  }
+  const fileId = await uploadSignaturePng(a, decoded);
 
   // 시트 K열에 파일 ID 기록
   const sheets = getSheetsClient();
@@ -378,6 +389,172 @@ export async function fetchSignatureDataUri(fileId: string): Promise<string | nu
   } catch {
     return null;
   }
+}
+
+// ── 키오스크: 출석 + 서명 동시 처리 ─────────────────────────────────────────
+/**
+ * 참가자 식별자. qr_token 은 공개 API(/api/sign)의 인증 수단이므로 태블릿에
+ * 내려보내지 않고, row_id + 이름으로 서버에서 찾는다.
+ */
+export type KioskRef = { rowId: string; name: string };
+
+export type KioskCheckinResult =
+  | { status: 'ok'; attendee: Attendee; wroteAttendance: boolean; wroteSignature: boolean }
+  | { status: 'already_signed'; attendee: Attendee }
+  | { status: 'not_found' }
+  | { status: 'ambiguous' }        // 명단이 바뀜 — 클라이언트에 새로고침 지시
+  | { status: 'bad_signature' }
+  | { status: 'not_configured' };  // GOOGLE_DRIVE_SIGNATURE_FOLDER_ID 미설정
+
+/**
+ * 태블릿 키오스크 체크인: 서명을 저장하면서 출석(G·H)까지 한 번에 기록한다.
+ * 이미 서명한 사람은 아무것도 쓰지 않고 already_signed 를 돌려준다.
+ */
+export async function checkInWithSignature(
+  eventName: string,
+  ref: KioskRef,
+  dataUri: string | null,
+): Promise<KioskCheckinResult> {
+  let decoded: { buffer: Buffer; mime: string } | null = null;
+  if (dataUri) {
+    if (!SIGNATURE_FOLDER_ID) return { status: 'not_configured' };
+    decoded = decodeDataUri(dataUri);
+    if (!decoded) return { status: 'bad_signature' };
+  }
+
+  // 강제 새로고침 — 5분 캐시로 인한 이중 서명·엉뚱한 행 쓰기를 원천 차단
+  const list = await getAllAttendees(eventName, true);
+
+  const wantId   = (ref.rowId ?? '').toString().trim();
+  const wantName = normName(ref.name ?? '');
+  let hits = list.filter(a => (a.rowId ?? '').toString().trim() === wantId);
+  if (hits.length === 0) return { status: 'not_found' };
+  if (hits.length > 1) {
+    hits = hits.filter(a => normName(a.name) === wantName);
+    if (hits.length !== 1) return { status: 'ambiguous' };
+  }
+  const a = hits[0];
+  if (normName(a.name) !== wantName) return { status: 'not_found' };
+
+  // 이미 서명 완료 → 서명은 다시 받지 않는다(덮어쓰기 없음).
+  // 단 휴대폰에서 서명만 하고 스캔되지 않은 사람은 출석 칸이 비어 있으므로,
+  // 그 경우에만 출석(G·H)을 채워 출석부의 두 칸을 일관되게 만든다.
+  if (a.signatureFileId) {
+    if (!a.isAttended) {
+      const t = kstNow();
+      await getSheetsClient().spreadsheets.values.update({
+        spreadsheetId: SHEET_ID,
+        range: `${quoteSheetName(eventName)}!G${a.rowIndex}:H${a.rowIndex}`,
+        valueInputOption: 'RAW',
+        requestBody: { values: [['TRUE', t]] },
+      });
+      invalidateCache(eventName);
+      return { status: 'already_signed', attendee: { ...a, isAttended: true, attendedAt: t } };
+    }
+    return { status: 'already_signed', attendee: a };
+  }
+  if (!decoded) return { status: 'bad_signature' };
+
+  const fileId = await uploadSignaturePng(a, decoded);
+
+  const now = kstNow();
+  const tab = quoteSheetName(eventName);
+  const data: sheets_v4.Schema$ValueRange[] = [];
+  if (!a.isAttended) {
+    data.push({ range: `${tab}!G${a.rowIndex}:H${a.rowIndex}`, values: [['TRUE', now]] });
+  }
+  if (fileId) {
+    data.push({ range: `${tab}!${SIGNATURE_COL_A1}${a.rowIndex}`, values: [[fileId]] });
+  }
+
+  if (data.length > 0) {
+    await getSheetsClient().spreadsheets.values.batchUpdate({
+      spreadsheetId: SHEET_ID,
+      // RAW: 출석시각 문자열이 시트 날짜로 변환되지 않게 필수
+      requestBody: { valueInputOption: 'RAW', data },
+    });
+  }
+
+  invalidateCache(eventName);
+  return {
+    status: 'ok',
+    attendee: {
+      ...a,
+      isAttended: true,
+      attendedAt: a.attendedAt ?? now,
+      signatureFileId: fileId || a.signatureFileId,
+    },
+    wroteAttendance: !a.isAttended,
+    wroteSignature: fileId.length > 0,
+  };
+}
+
+// ── 키오스크: 현장 참석자 추가 ──────────────────────────────────────────────
+export type AddAttendeeResult =
+  | { status: 'ok'; rowId: string; rowIndex: number }
+  | { status: 'duplicate'; attendee: Attendee };
+
+/**
+ * 명단에 없는 현장 참석자를 A~I 열로 추가한다 (J·K는 건드리지 않음).
+ * Apps Script addAttendee_ 와 열 순서를 동일하게 유지한다.
+ */
+export async function addAttendee(
+  eventName: string,
+  input: { name: string; org: string; position?: string; phoneLast4?: string },
+): Promise<AddAttendeeResult> {
+  const name = (input.name ?? '').trim();
+  const org  = (input.org  ?? '').trim();
+
+  // 중복 판정은 Apps Script isDuplicate_ 와 동일하게 이름 + 소속 기준
+  const list = await getAllAttendees(eventName, true);
+  const dup = list.find(a => normName(a.name) === normName(name) && (a.org ?? '').trim() === org);
+  if (dup) return { status: 'duplicate', attendee: dup };
+
+  const sheets = getSheetsClient();
+  const token  = randomUUID();
+  const tab    = quoteSheetName(eventName);
+
+  // valueInputOption RAW: 전화 뒷자리 '0342' 가 숫자로 파싱되지 않고 문자열로 남는다
+  const appended = await sheets.spreadsheets.values.append({
+    spreadsheetId: SHEET_ID,
+    range: `${tab}!A:I`,
+    valueInputOption: 'RAW',
+    insertDataOption: 'INSERT_ROWS',
+    requestBody: {
+      values: [[
+        '',                        // A: row_id — 실제 행 번호를 알고 나서 채운다
+        name,                      // B
+        (input.position ?? '').trim(), // C
+        org,                       // D
+        padPhone4(input.phoneLast4),   // E
+        token,                     // F
+        'FALSE',                   // G
+        '',                        // H
+        'FALSE',                   // I
+      ]],
+    },
+  });
+
+  // 추가된 실제 행 번호를 응답에서 파싱 (예: "'탭'!A158:I158")
+  const updatedRange = appended.data.updates?.updatedRange ?? '';
+  const rowMatch = /![A-Z]+(\d+)/.exec(updatedRange);
+  const rowIndex = rowMatch ? parseInt(rowMatch[1], 10) : 0;
+  if (!rowIndex) {
+    invalidateCache(eventName);
+    throw new Error('APPEND_ROW_UNKNOWN: ' + updatedRange);
+  }
+
+  // row_id 를 행 번호로 확정 (Apps Script 의 rowId = 행 번호 관례와 일치, 유일성 보장)
+  const rowId = String(rowIndex);
+  await sheets.spreadsheets.values.update({
+    spreadsheetId: SHEET_ID,
+    range: `${tab}!A${rowIndex}`,
+    valueInputOption: 'RAW',
+    requestBody: { values: [[rowId]] },
+  });
+
+  invalidateCache(eventName);
+  return { status: 'ok', rowId, rowIndex };
 }
 
 // ── 캐시 무효화 ───────────────────────────────────────────────────────────

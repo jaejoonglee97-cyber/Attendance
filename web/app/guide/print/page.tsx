@@ -33,6 +33,11 @@ export default function PrintGuidePage() {
               구글 시트에 <b>새 행사 탭만 추가</b>하면 끝입니다. 참가자 조회 사이트의 행사 목록에
               바로 반영되고, <b>배포·환경변수 변경이 전혀 필요 없어요.</b>
             </Callout>
+            <Callout tone="warn" title="라벨프린터가 없어도 됩니다 — 태블릿 서명 방식">
+              프린터를 쓰지 않는 행사라면 <b>태블릿 서명 방식</b>을 쓰세요.
+              접수대에 태블릿을 놓아두면 참석자가 명단에서 본인 이름을 찾아 화면에 서명하고,
+              그것이 곧 출석 처리가 됩니다. <b>이 방식은 맨 아래 안내를 보세요.</b>
+            </Callout>
           </div>
         </section>
 
@@ -366,6 +371,56 @@ export default function PrintGuidePage() {
               <b>🎪 행사목록</b> 탭에는 지금까지 만든 모든 행사가 한 줄씩 쌓여
               등록·출석·출석률을 나란히 비교할 수 있어요.
               숫자가 안 맞아 보이면 <b>🎪 행사관리 → 🔄 데이터관리 새로고침</b>을 눌러주세요.
+            </Callout>
+          </div>
+        </section>
+
+        {/* ── 라벨프린터 없이 태블릿으로 ─────────────────── */}
+        <PartBanner num="다른 방법" title="라벨프린터 없이 태블릿으로 받기" emoji="✍️" color="bg-primary-700" />
+
+        <section className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
+          <SectionHeader emoji="📱" title="태블릿 서명 방식" subtitle="프린터도, 시작.bat도 필요 없어요" color="bg-primary-600" textColor="text-primary-100" />
+          <div className="px-5 py-5 space-y-4">
+            <p className="text-gray-600 text-sm leading-relaxed">
+              접수대에 태블릿을 놓아두면 참석자가 <b>명단에서 본인 이름을 찾아 화면에 직접 서명</b>합니다.
+              서명하면 바로 출석 처리되고, 그 서명이 <b>출석부에 그대로 인쇄</b>됩니다.
+              명찰은 나오지 않습니다.
+            </p>
+
+            <Callout tone="tip" title="프린터 PC가 필요 없습니다">
+              태블릿은 <code className="bg-green-100 text-green-900 text-xs px-1.5 py-0.5 rounded">시작.bat</code> 없이
+              <b> 배포된 사이트 주소만 열면</b> 됩니다. 프린터·Print Bridge를 켜지 않아도 돼요.
+            </Callout>
+
+            <Step n={1} title="태블릿에서 사이트를 열고 스태프 PIN을 입력합니다">
+              주소창에 배포된 사이트 주소를 넣고 <b>/staff</b> 로 들어가 PIN을 입력하세요.
+            </Step>
+            <Step n={2} title="✍️ 라벨프린터 미사용 을 선택합니다">
+              두 카드 중 <b>라벨프린터 미사용</b>을 누르면 명단 화면이 열립니다.
+              (다음에 다시 열면 이 화면으로 자동으로 들어옵니다)
+            </Step>
+            <Step n={3} title="태블릿을 접수대에 놓아둡니다">
+              참석자가 <b>검색창이나 ㄱㄴㄷ 버튼</b>으로 본인 이름을 찾아 누르고 →
+              본인 확인 → 서명 → 완료. 이미 서명한 사람은 <b>✓ 완료</b>로 표시됩니다.
+            </Step>
+            <Step n={4} title="명단에 없는 참석자는 태블릿에서 바로 추가">
+              <b>[명단에 이름이 없어요]</b>를 누르고 이름·소속기관을 입력하면
+              그 자리에서 명단에 추가되고 이어서 서명까지 됩니다. 구글 시트를 열 필요가 없어요.
+            </Step>
+            <Step n={5} title="끝나면 출석부를 인쇄합니다">
+              화면 오른쪽 위 <b>[종료]</b> → PIN 입력 → 스태프 화면 → 라벨프린터 사용 모드에서
+              <b> 📋 출석부 인쇄</b>를 누르면 서명이 들어간 출석부가 나옵니다.
+            </Step>
+
+            <Callout tone="warn" title="태블릿 화면을 고정해 두세요">
+              참석자가 실수로 다른 화면으로 넘어가지 않도록 <b>브라우저 화면 고정</b>을 권합니다.
+              아이패드는 <b>설정 → 손쉬운 사용 → 안내 접근</b>,
+              안드로이드는 <b>앱 고정(화면 고정)</b> 기능을 쓰세요.
+            </Callout>
+            <Callout tone="info" title="잘못된 사람 이름으로 서명했을 때">
+              서명은 덮어쓸 수 없습니다. 스태프가 구글 시트에서 그 사람 행의
+              <b> 출석여부·출석시각·서명</b> 칸을 지우고, 태블릿에서 <b>↻ 새로고침</b>을 누르면
+              다시 서명할 수 있습니다.
             </Callout>
           </div>
         </section>

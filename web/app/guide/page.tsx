@@ -52,6 +52,12 @@ export default function GuidePage() {
             <p className="text-gray-300 text-sm mt-1">현장 운영 담당자께</p>
           </div>
           <div className="px-5 py-5 space-y-4">
+            <div className="bg-primary-50 rounded-xl px-4 py-3 text-sm text-primary-900">
+              <strong>출석 방식은 두 가지입니다.</strong> PIN 로그인 후 골라주세요.
+              <br />· <b>라벨프린터 사용</b> — QR을 스캔해 출석 처리 + 명찰 인쇄 (아래 안내)
+              <br />· <b>라벨프린터 미사용</b> — 태블릿에 명단을 띄우고 참석자가 직접 서명
+              (프린터·<code className="bg-primary-100 text-primary-900 text-xs px-1 py-0.5 rounded">시작.bat</code> 불필요)
+            </div>
             <Step n={1} title="행사 당일 PC에서 서버를 켜주세요">
               <code className="bg-gray-100 text-gray-800 text-xs px-2 py-0.5 rounded">print-bridge</code> 폴더에서
               터미널을 열고 <code className="bg-gray-100 text-gray-800 text-xs px-2 py-0.5 rounded">npm start</code>를 실행합니다.
