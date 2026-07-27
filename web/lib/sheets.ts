@@ -38,11 +38,18 @@ const COL = {
   ATTENDED_AT: 7, // H
   PRINTED:     8, // I
   // J(9): qr_link (Apps Script generateQRLinks 용, 웹앱은 사용 안 함)
-  SIGNATURE:   10, // K: 서명 이미지 드라이브 파일 ID
+  SIGNATURE:        10, // K: (구버전) 서명 이미지 드라이브 파일 ID — 읽기만 지원
+  SIGNATURE_INLINE: 11, // L: 서명 PNG base64 dataURI — 현재 방식
 } as const;
 
-// 서명 파일 ID를 기록하는 열 (K)
-const SIGNATURE_COL_A1 = 'K';
+// 서명 열
+// K = 예전에 드라이브에 올렸던 파일 ID (기존 데이터 호환용, 새로 쓰지 않음)
+// L = 서명 이미지를 base64 로 시트에 직접 보관 (드라이브 업로드가 왕복 2.3초라 제거)
+const SIGNATURE_COL_A1        = 'K';
+const SIGNATURE_INLINE_COL_A1 = 'L';
+
+// 구글시트 셀 한도는 50,000자 — dataURI 를 그 아래로 제한한다
+export const MAX_SIGNATURE_CHARS = 45_000;
 
 export interface Attendee {
   rowIndex:    number;
@@ -55,7 +62,13 @@ export interface Attendee {
   attendedAt:  string | null;
   printed:     boolean;
   position:    string;
-  signatureFileId: string; // 서명 이미지 드라이브 파일 ID (없으면 '')
+  signatureFileId: string; // (구버전) 드라이브 파일 ID — 기존 데이터 호환
+  signatureInline: string; // 서명 PNG dataURI (현재 방식, 없으면 '')
+}
+
+/** 서명이 있는지 — 시트 저장분과 예전 드라이브 저장분 모두 인정 */
+export function hasSignature(a: Attendee): boolean {
+  return a.signatureInline.length > 0 || a.signatureFileId.length > 0;
 }
 
 // ── 인메모리 캐시 (행사별) ──────────────────────────────────────────────────
@@ -183,7 +196,8 @@ function rowToAttendee(row: string[], rowIndex: number): Attendee {
     isAttended:  (row[COL.IS_ATTENDED] ?? '').toUpperCase() === 'TRUE',
     attendedAt:  row[COL.ATTENDED_AT] || null,
     printed:     (row[COL.PRINTED]    ?? '').toUpperCase() === 'TRUE',
-    signatureFileId: (row[COL.SIGNATURE] ?? '').toString().trim(),
+    signatureFileId: (row[COL.SIGNATURE]        ?? '').toString().trim(),
+    signatureInline: (row[COL.SIGNATURE_INLINE] ?? '').toString().trim(),
   };
 }
 
@@ -192,7 +206,7 @@ async function fetchFromSheets(eventName: string): Promise<Attendee[]> {
   const sheets = getSheetsClient();
   const response = await sheets.spreadsheets.values.get({
     spreadsheetId: SHEET_ID,
-    range: `${quoteSheetName(eventName)}!A2:K`, // 헤더(1행) 제외 (K = 서명)
+    range: `${quoteSheetName(eventName)}!A2:L`, // 헤더(1행) 제외 (K=구 서명ID, L=서명)
   });
 
   const rows = (response.data.values as string[][] | null) ?? [];
@@ -314,47 +328,19 @@ export async function markPrinted(eventName: string, token: string): Promise<voi
   invalidateCache(eventName);
 }
 
-// ── 서명 저장 (공유 드라이브 업로드 + 시트 K열에 파일 ID 기록) ─────────────────
+// ── 서명 저장 (시트 L열에 base64 직접 기록) ──────────────────────────────────
+// 예전에는 공유 드라이브에 PNG를 올리고 K열에 파일 ID를 적었는데, 드라이브
+// files.create 왕복이 용량과 무관하게 2.3초여서(120바이트도 동일) 제거했다.
+// 시트 셀 쓰기는 ~0.33초. 기존 K열 데이터는 읽기로 계속 지원한다.
 export type SaveSignatureResult =
   | { status: 'ok'; fileId: string }
   | { status: 'not_found' }
+  | { status: 'too_large' }
   | { status: 'not_configured' };
 
-/** dataURI(data:image/png;base64,...)를 PNG로 디코드 */
-function decodeDataUri(dataUri: string): { buffer: Buffer; mime: string } | null {
-  const m = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/.exec(dataUri.trim());
-  if (!m) return null;
-  return { mime: m[1], buffer: Buffer.from(m[2], 'base64') };
-}
-
-/** 파일명 안전화 (경로 문자 제거) */
-function safeFileNamePart(s: string): string {
-  return (s || '').replace(/[\\/:*?"<>|\r\n]/g, '').slice(0, 40).trim() || '무명';
-}
-
-/**
- * 서명 PNG를 공유 드라이브에 업로드하고 파일 ID를 반환.
- * saveSignature 와 checkInWithSignature 가 공유한다.
- */
-async function uploadSignaturePng(
-  a: Attendee,
-  decoded: { buffer: Buffer; mime: string },
-): Promise<string> {
-  const drive = getDriveClient();
-  const fileName =
-    `${safeFileNamePart(a.name)}_${a.phoneLast4 || '0000'}_${a.qrToken.slice(0, 8)}.png`;
-  try {
-    const created = await drive.files.create({
-      requestBody: { name: fileName, parents: [SIGNATURE_FOLDER_ID] },
-      media: { mimeType: decoded.mime, body: Readable.from(decoded.buffer) },
-      fields: 'id',
-      supportsAllDrives: true,
-    });
-    return created.data.id ?? '';
-  } catch (err) {
-    console.error('[signature] 드라이브 업로드 실패:', err);
-    throw new Error('DRIVE_UPLOAD: ' + (err instanceof Error ? err.message : String(err)));
-  }
+/** dataURI 형식 검증 (data:image/png;base64,...) */
+function isValidSignatureDataUri(dataUri: string): boolean {
+  return /^data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+$/.test(dataUri.trim());
 }
 
 export async function saveSignature(
@@ -362,31 +348,38 @@ export async function saveSignature(
   token: string,
   dataUri: string,
 ): Promise<SaveSignatureResult> {
-  if (!SIGNATURE_FOLDER_ID) return { status: 'not_configured' };
-
-  const decoded = decodeDataUri(dataUri);
-  if (!decoded) return { status: 'not_found' }; // 잘못된 형식 — 호출부에서 400 처리
+  const sig = (dataUri ?? '').trim();
+  if (!isValidSignatureDataUri(sig)) return { status: 'not_found' }; // 형식 오류
+  if (sig.length > MAX_SIGNATURE_CHARS) return { status: 'too_large' };
 
   const list = await getAllAttendees(eventName);
   const a = list.find(x => x.qrToken === token);
   if (!a) return { status: 'not_found' };
 
-  const fileId = await uploadSignaturePng(a, decoded);
-
-  // 시트 K열에 파일 ID 기록
+  // 시트 L열에 서명 이미지를 그대로 기록
   const sheets = getSheetsClient();
   await sheets.spreadsheets.values.update({
     spreadsheetId: SHEET_ID,
-    range: `${quoteSheetName(eventName)}!${SIGNATURE_COL_A1}${a.rowIndex}`,
+    range: `${quoteSheetName(eventName)}!${SIGNATURE_INLINE_COL_A1}${a.rowIndex}`,
     valueInputOption: 'RAW',
-    requestBody: { values: [[fileId]] },
+    requestBody: { values: [[sig]] },
   });
 
   invalidateCache(eventName);
-  return { status: 'ok', fileId };
+  return { status: 'ok', fileId: '' };
 }
 
-/** 드라이브에서 서명 이미지를 받아 data URI 로 반환 (출석부 인쇄용). 실패 시 null */
+/**
+ * 출석부 인쇄용 서명 dataURI.
+ * 시트에 저장된 것(L열)은 그대로 쓰고, 예전 드라이브 파일(K열)만 받아온다.
+ */
+export async function signatureDataUriOf(a: Attendee): Promise<string | null> {
+  if (a.signatureInline) return a.signatureInline;
+  if (a.signatureFileId) return fetchSignatureDataUri(a.signatureFileId);
+  return null;
+}
+
+/** (구버전) 드라이브에서 서명 이미지를 받아 data URI 로 반환. 실패 시 null */
 export async function fetchSignatureDataUri(fileId: string): Promise<string | null> {
   if (!fileId) return null;
   try {
@@ -415,22 +408,23 @@ export type KioskCheckinResult =
   | { status: 'not_found' }
   | { status: 'ambiguous' }        // 명단이 바뀜 — 클라이언트에 새로고침 지시
   | { status: 'bad_signature' }
-  | { status: 'not_configured' };  // GOOGLE_DRIVE_SIGNATURE_FOLDER_ID 미설정
+  | { status: 'too_large' }
+  | { status: 'not_configured' };
 
 /**
- * 태블릿 키오스크 체크인: 서명을 저장하면서 출석(G·H)까지 한 번에 기록한다.
- * 이미 서명한 사람은 아무것도 쓰지 않고 already_signed 를 돌려준다.
+ * 태블릿 키오스크 체크인: 출석(G·H)과 서명(L)을 batchUpdate 한 번에 기록한다.
+ * 이미 서명한 사람은 서명을 덮어쓰지 않는다.
  */
 export async function checkInWithSignature(
   eventName: string,
   ref: KioskRef,
   dataUri: string | null,
 ): Promise<KioskCheckinResult> {
-  let decoded: { buffer: Buffer; mime: string } | null = null;
+  let sig = '';
   if (dataUri) {
-    if (!SIGNATURE_FOLDER_ID) return { status: 'not_configured' };
-    decoded = decodeDataUri(dataUri);
-    if (!decoded) return { status: 'bad_signature' };
+    sig = dataUri.trim();
+    if (!isValidSignatureDataUri(sig)) return { status: 'bad_signature' };
+    if (sig.length > MAX_SIGNATURE_CHARS) return { status: 'too_large' };
   }
 
   // 강제 새로고침 — 5분 캐시로 인한 이중 서명·엉뚱한 행 쓰기를 원천 차단.
@@ -451,7 +445,7 @@ export async function checkInWithSignature(
   // 이미 서명 완료 → 서명은 다시 받지 않는다(덮어쓰기 없음).
   // 단 휴대폰에서 서명만 하고 스캔되지 않은 사람은 출석 칸이 비어 있으므로,
   // 그 경우에만 출석(G·H)을 채워 출석부의 두 칸을 일관되게 만든다.
-  if (a.signatureFileId) {
+  if (hasSignature(a)) {
     if (!a.isAttended) {
       const t = kstNow();
       await getSheetsClient().spreadsheets.values.update({
@@ -465,9 +459,7 @@ export async function checkInWithSignature(
     }
     return { status: 'already_signed', attendee: a };
   }
-  if (!decoded) return { status: 'bad_signature' };
-
-  const fileId = await uploadSignaturePng(a, decoded);
+  if (!sig) return { status: 'bad_signature' };
 
   const now = kstNow();
   const tab = quoteSheetName(eventName);
@@ -475,17 +467,13 @@ export async function checkInWithSignature(
   if (!a.isAttended) {
     data.push({ range: `${tab}!G${a.rowIndex}:H${a.rowIndex}`, values: [['TRUE', now]] });
   }
-  if (fileId) {
-    data.push({ range: `${tab}!${SIGNATURE_COL_A1}${a.rowIndex}`, values: [[fileId]] });
-  }
+  data.push({ range: `${tab}!${SIGNATURE_INLINE_COL_A1}${a.rowIndex}`, values: [[sig]] });
 
-  if (data.length > 0) {
-    await getSheetsClient().spreadsheets.values.batchUpdate({
-      spreadsheetId: SHEET_ID,
-      // RAW: 출석시각 문자열이 시트 날짜로 변환되지 않게 필수
-      requestBody: { valueInputOption: 'RAW', data },
-    });
-  }
+  await getSheetsClient().spreadsheets.values.batchUpdate({
+    spreadsheetId: SHEET_ID,
+    // RAW: 출석시각 문자열이 시트 날짜로 변환되지 않게 필수
+    requestBody: { valueInputOption: 'RAW', data },
+  });
 
   invalidateCache(eventName);
   return {
@@ -494,10 +482,10 @@ export async function checkInWithSignature(
       ...a,
       isAttended: true,
       attendedAt: a.attendedAt ?? now,
-      signatureFileId: fileId || a.signatureFileId,
+      signatureInline: sig,
     },
     wroteAttendance: !a.isAttended,
-    wroteSignature: fileId.length > 0,
+    wroteSignature: true,
   };
 }
 

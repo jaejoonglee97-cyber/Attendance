@@ -8,7 +8,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
-import { getAllAttendees, isKnownEvent } from '@/lib/sheets';
+import { getAllAttendees, isKnownEvent, hasSignature } from '@/lib/sheets';
 import { verifyStaffToken } from '@/lib/auth';
 
 export const runtime = 'nodejs';
@@ -47,7 +47,7 @@ export async function GET(request: NextRequest) {
         position:   a.position,
         isAttended: a.isAttended,
         attendedAt: a.attendedAt,
-        signed:     a.signatureFileId.length > 0,
+        signed:     hasSignature(a),
         ...((dupCount.get(keyOf(a)) ?? 0) > 1 && a.phoneLast4
           ? { phoneHint: `****${a.phoneLast4}` }
           : {}),

@@ -9,7 +9,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
-import { addAttendee, isKnownEvent } from '@/lib/sheets';
+import { addAttendee, isKnownEvent, hasSignature } from '@/lib/sheets';
 import { verifyStaffToken } from '@/lib/auth';
 
 export const runtime = 'nodejs';
@@ -54,7 +54,7 @@ export async function POST(request: NextRequest) {
           org:        result.attendee.org,
           position:   result.attendee.position,
           isAttended: result.attendee.isAttended,
-          signed:     result.attendee.signatureFileId.length > 0,
+          signed:     hasSignature(result.attendee),
           attendedAt: result.attendee.attendedAt,
         },
         { status: 409 }

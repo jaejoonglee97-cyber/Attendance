@@ -427,7 +427,7 @@ export default function HomePage() {
               아래에 서명하시면 입장 QR이 나옵니다.
             </div>
 
-            <SignaturePad onChange={setSignatureData} />
+            <SignaturePad onChange={setSignatureData} exportWidth={640} />
 
             <p className="text-xs text-gray-400 leading-relaxed">
               입력하신 이름·소속과 서명은 <b>행사 출석부 작성 및 보관</b> 목적으로 수집·이용됩니다.

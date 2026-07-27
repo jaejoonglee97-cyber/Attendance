@@ -9,23 +9,34 @@ import { getAllAttendees, isKnownEvent, fetchSignatureDataUri } from '@/lib/shee
 import { verifyStaffToken } from '@/lib/auth';
 
 export const runtime = 'nodejs';
+export const maxDuration = 60; // 예전 드라이브 서명이 많은 행사는 다운로드가 오래 걸림
 
-// 서명 이미지를 동시에 너무 많이 받지 않도록 제한하며 data URI 로 변환
-async function attachSignatures<T extends { signatureFileId: string }>(
+/**
+ * 서명 dataURI 를 붙인다.
+ * 시트에 저장된 서명(L열)은 추가 요청 없이 바로 쓰고,
+ * 예전 드라이브 방식(K열 파일 ID)만 병렬로 받아온다.
+ */
+async function attachSignatures<T extends { signatureFileId: string; signatureInline: string }>(
   rows: T[],
 ): Promise<(T & { signature: string | null })[]> {
   const CONCURRENCY = 8;
   const out: (T & { signature: string | null })[] = new Array(rows.length);
-  let i = 0;
+  const needDrive: number[] = [];
+
+  rows.forEach((r, idx) => {
+    if (r.signatureInline) out[idx] = { ...r, signature: r.signatureInline };
+    else if (r.signatureFileId) needDrive.push(idx);
+    else out[idx] = { ...r, signature: null };
+  });
+
+  let n = 0;
   async function worker() {
-    while (i < rows.length) {
-      const idx = i++;
-      const fileId = rows[idx].signatureFileId;
-      const signature = fileId ? await fetchSignatureDataUri(fileId) : null;
-      out[idx] = { ...rows[idx], signature };
+    while (n < needDrive.length) {
+      const idx = needDrive[n++];
+      out[idx] = { ...rows[idx], signature: await fetchSignatureDataUri(rows[idx].signatureFileId) };
     }
   }
-  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, rows.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, needDrive.length) }, worker));
   return out;
 }
 
@@ -53,6 +64,7 @@ export async function GET(request: NextRequest) {
         isAttended:      a.isAttended,
         attendedAt:      a.attendedAt,
         signatureFileId: a.signatureFileId,
+        signatureInline: a.signatureInline,
       }))
       .sort((x, y) =>
         (x.org || '').localeCompare(y.org || '', 'ko') ||

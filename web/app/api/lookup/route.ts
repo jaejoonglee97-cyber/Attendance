@@ -11,7 +11,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
-import { lookupAttendee, isKnownEvent } from '@/lib/sheets';
+import { lookupAttendee, isKnownEvent, hasSignature } from '@/lib/sheets';
 
 export async function GET(request: NextRequest) {
   const event  = request.nextUrl.searchParams.get('event')?.trim()  ?? '';
@@ -61,7 +61,7 @@ export async function GET(request: NextRequest) {
       name:       attendee.name,
       org:        attendee.org,
       isAttended: attendee.isAttended,
-      signed:     attendee.signatureFileId.length > 0, // 이미 서명했는지
+      signed:     hasSignature(attendee), // 이미 서명했는지
     });
   } catch (error) {
     console.error('[lookup] 오류:', error);

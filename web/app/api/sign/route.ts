@@ -14,8 +14,8 @@ import { saveSignature, isKnownEvent } from '@/lib/sheets';
 
 export const runtime = 'nodejs';
 
-// 서명 이미지 최대 크기 (base64 dataURI 기준). 과도한 업로드 방지
-const MAX_DATAURI_LEN = 400_000; // 약 300KB
+// 서명은 시트 셀에 저장되고 셀 한도는 50,000자 — 그 아래로 제한
+const MAX_DATAURI_LEN = 45_000;
 
 export async function POST(request: NextRequest) {
   const body = await request.json().catch(() => ({}));
@@ -43,6 +43,12 @@ export async function POST(request: NextRequest) {
     if (result.status === 'not_configured') {
       return NextResponse.json(
         { error: '서명 저장소가 설정되지 않았습니다. 관리자에게 문의해 주세요.' },
+        { status: 400 }
+      );
+    }
+    if (result.status === 'too_large') {
+      return NextResponse.json(
+        { error: '서명 이미지가 너무 큽니다. 다시 시도해 주세요.' },
         { status: 400 }
       );
     }
