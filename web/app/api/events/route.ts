@@ -7,10 +7,16 @@
 import { NextResponse } from 'next/server';
 import { listEvents } from '@/lib/sheets';
 
+// ⚠️ 이 라우트는 요청 인자를 쓰지 않아 Next.js가 정적으로 굳혀버린다(빌드 시점의
+//    행사 목록이 그대로 박힘). 그러면 배포 뒤에 추가한 행사 탭이 영원히 안 보인다.
+//    반드시 동적으로 유지할 것.
+export const dynamic = 'force-dynamic';
+export const revalidate = 0;
+
 export async function GET() {
   try {
     const events = await listEvents();
-    return NextResponse.json({ events });
+    return NextResponse.json({ events }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     console.error('[events] 오류:', error);
     return NextResponse.json(
