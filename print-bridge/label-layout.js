@@ -26,6 +26,8 @@ const MM = 72 / 25.4; // 1mm = 2.8346pt
 
 // 명찰 흰 카드 비율 (가로 대비 세로)
 const CARD_RATIO = 39.3 / 82.3;
+// 잘라낸 스티커 높이 / 카드 높이 — 흰 칸 안쪽 38.9mm에 위아래 약 2mm 여유
+const STICKER_RATIO = 35 / 38.2;
 // 카드 높이 대비 위치·크기 (디자인 실측)
 const R = {
   nameCenter: 0.346,
@@ -140,8 +142,13 @@ function makeLabelPDF({ name, org = '', outPath, widthMm = 80, heightMm = 80 }) 
     const bandH = bandW * CARD_RATIO;
     const needsCut = H - bandH >= 6 * MM; // 용지가 카드보다 충분히 길면 자르는 선
     const bandX = (W - bandW) / 2;
-    const bandY = needsCut ? 0 : (H - bandH) / 2;
     const cx = bandX + bandW / 2;
+
+    // 잘라낸 스티커 높이: 흰 칸 안쪽(실측 81.7 × 38.9mm)보다 위아래 2mm씩 작게.
+    // 카드 높이 그대로 자르면 금테를 덮으므로, 글자 크기는 두고 내용만 위로 올려
+    // 스티커를 흰 칸 가운데 붙였을 때 원래 명찰과 같은 자리에 오게 한다.
+    const stickerH = bandH * STICKER_RATIO;
+    const bandY = needsCut ? -(bandH - stickerH) / 2 : (H - bandH) / 2;
 
     const doc = new PDFDocument({ size: [W, H], margin: 0, autoFirstPage: true });
     const out = fs.createWriteStream(outPath);
@@ -198,7 +205,7 @@ function makeLabelPDF({ name, org = '', outPath, widthMm = 80, heightMm = 80 }) 
 
     // ④ 자르는 선 — 위쪽만 잘라서 명찰 흰 카드에 붙이면 됨
     if (needsCut) {
-      const cutY = bandY + bandH + 0.8 * MM;
+      const cutY = stickerH;
       doc.save().lineWidth(0.5).strokeColor('black').dash(3, { space: 2.5 })
          .moveTo(0, cutY).lineTo(W, cutY).stroke().undash().restore();
       doc.font(FONT_SMALL).fontSize(7).fillColor('black')
