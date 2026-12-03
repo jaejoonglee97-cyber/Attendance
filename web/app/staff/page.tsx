@@ -94,6 +94,13 @@ export default function StaffPage() {
   const [printBridgeStatus, setPrintBridgeStatus] = useState<'unknown' | 'online' | 'offline'>('unknown');
   const [offlineSyncStatus, setOfflineSyncStatus] = useState<'idle' | 'syncing' | 'done' | 'error'>('idle');
 
+  // 현장 추가 인원 — 이름·소속을 직접 입력해 명찰만 출력 (시트 기록은 스태프가 직접)
+  const [walkName, setWalkName] = useState('');
+  const [walkOrg, setWalkOrg] = useState('');
+  const [walkPrint, setWalkPrint] = useState<
+    { state: 'idle' } | { state: 'printing' } | { state: 'done'; name: string; dryRun: boolean; cut: boolean } | { state: 'error'; message: string }
+  >({ state: 'idle' });
+
   const scanInputRef = useRef<HTMLInputElement>(null);
 
   // 스캔 결과가 없을 때 스캐너 입력창에 자동 포커스
@@ -340,6 +347,41 @@ export default function StaffPage() {
       setScanResult((prev) => prev ? { ...prev, printed: data.success, printError: data.error } : prev);
     } catch {
       setScanResult((prev) => prev ? { ...prev, printError: '재인쇄 요청 실패' } : prev);
+    }
+  }
+
+  // ── 현장 추가 인원 명찰 출력 ──────────────────────────────────────────────
+  async function handleWalkInPrint() {
+    const name = walkName.trim();
+    const org = walkOrg.trim();
+    if (!name || walkPrint.state === 'printing') return;
+
+    setWalkPrint({ state: 'printing' });
+    try {
+      const res = await fetch('/api/print', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ name, org }),
+      });
+      if (res.status === 401) {
+        handleLogout();
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        setWalkPrint({ state: 'error', message: data.error ?? '출력에 실패했습니다.' });
+        return;
+      }
+      setWalkPrint({ state: 'done', name, dryRun: !!data.dryRun, cut: !!data.cut });
+      setWalkName('');
+      setWalkOrg('');
+      // 블루투스 스캐너는 키보드처럼 입력되므로, 다음 QR이 이름칸에 들어가지 않게 스캔칸으로 복귀
+      setTimeout(() => scanInputRef.current?.focus(), 100);
+    } catch {
+      setWalkPrint({ state: 'error', message: '프린터 연결을 확인해주세요.' });
     }
   }
 
@@ -646,6 +688,55 @@ export default function StaffPage() {
             {scannerActive && <Scanner onScan={handleScan} active={scannerActive} />}
           </div>
         )}
+
+        {/* 현장 추가 인원 — 직접 입력 출력 */}
+        <div className="card space-y-3">
+          <div>
+            <h2 className="font-semibold text-gray-800">현장 추가 인원 명찰 출력</h2>
+            <p className="text-xs text-gray-500 mt-0.5">
+              명단에 없는 분은 이름·소속을 입력해 바로 출력하세요. 스프레드시트에는 직접 적어주세요.
+            </p>
+          </div>
+          <form
+            className="space-y-2"
+            onSubmit={(e) => { e.preventDefault(); handleWalkInPrint(); }}
+          >
+            <input
+              value={walkName}
+              onChange={(e) => { setWalkName(e.target.value); if (walkPrint.state !== 'printing') setWalkPrint({ state: 'idle' }); }}
+              placeholder="이름 (필수)"
+              maxLength={30}
+              autoComplete="off"
+              className="w-full border border-gray-300 rounded-lg px-3 py-2.5 text-base focus:outline-none focus:ring-2 focus:ring-primary-500"
+            />
+            <input
+              value={walkOrg}
+              onChange={(e) => { setWalkOrg(e.target.value); if (walkPrint.state !== 'printing') setWalkPrint({ state: 'idle' }); }}
+              placeholder="소속 (예: 가락종합사회복지관)"
+              maxLength={60}
+              autoComplete="off"
+              className="w-full border border-gray-300 rounded-lg px-3 py-2.5 text-base focus:outline-none focus:ring-2 focus:ring-primary-500"
+            />
+            <button
+              type="submit"
+              disabled={!walkName.trim() || walkPrint.state === 'printing'}
+              className="w-full bg-primary-700 text-white py-3 rounded-lg font-semibold hover:bg-primary-800 disabled:bg-gray-300 disabled:cursor-not-allowed"
+            >
+              {walkPrint.state === 'printing' ? '출력 중...' : '🖨️ 명찰 출력'}
+            </button>
+          </form>
+          {walkPrint.state === 'done' && (
+            <p className="text-sm text-green-700 bg-green-50 rounded-lg px-3 py-2">
+              ✓ {walkPrint.name} 님 명찰을 {walkPrint.dryRun ? '미리보기로 만들었습니다 (DRY_RUN — 실제 인쇄 안 됨)' : '출력했습니다'}.{walkPrint.cut ? ' 점선 위쪽만 잘라 명찰 흰 칸에 붙이세요.' : ''}
+            </p>
+          )}
+          {walkPrint.state === 'error' && (
+            <p className="text-sm text-red-700 bg-red-50 rounded-lg px-3 py-2">✗ {walkPrint.message}</p>
+          )}
+          {printBridgeStatus === 'offline' && walkPrint.state !== 'error' && (
+            <p className="text-xs text-amber-700">⚠ 프린터 연결이 꺼져 있어요. 시작.bat 으로 켠 PC에서 출력해 주세요.</p>
+          )}
+        </div>
 
         {/* 새로고침 버튼 */}
         <button

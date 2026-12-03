@@ -13,12 +13,10 @@
  *   ngrok:       npx ngrok http 3001
  *   Cloudflare:  cloudflared tunnel --url http://localhost:3001
  *
- * 명찰 레이아웃 (80mm × 80mm):
- *   ┌──────────────────────────────┐
- *   │    시립중랑노인종합복지관      │  ← 소속기관
- *   │                              │
- *   │         홍길동                │  ← 이름 (크게·굵게)
- *   └──────────────────────────────┘
+ * 명찰 레이아웃 — label-layout.js 참고
+ *   미리 인쇄된 명찰(배경·로고)의 흰 카드에 붙일 "이름 → ✦ → 소속"만 인쇄.
+ *   용지 크기는 .env 의 LABEL_WIDTH_MM / LABEL_HEIGHT_MM (기본 80 × 80).
+ *   용지가 카드(약 82 × 39mm)보다 길면 자르는 선을 함께 인쇄한다.
  * ─────────────────────────────────────────────────────────────────────────
  */
 
@@ -26,25 +24,20 @@ require('dotenv').config();
 
 const express      = require('express');
 const cors         = require('cors');
-const fs           = require('fs');
 const path         = require('path');
-const PDFDocument  = require('pdfkit');
 const printer      = require('pdf-to-printer');
+const { makeLabelPDF, FONT_NAME } = require('./label-layout');
 
 const PORT         = parseInt(process.env.PORT             ?? '3001', 10);
 const SECRET       = process.env.PRINT_BRIDGE_SECRET       ?? '';
 const DRY_RUN      = process.env.DRY_RUN                   === 'true';
 const PRINTER_NAME = process.env.PRINTER_NAME              ?? '';
 
-// 맑은 고딕 (Windows 기본 한글 폰트)
-const FONT_REGULAR = 'C:/Windows/Fonts/malgun.ttf';
-const FONT_BOLD    = 'C:/Windows/Fonts/malgunbd.ttf';
 const LABEL_PDF    = path.join(__dirname, 'label.pdf');
 
-// 80mm × 80mm → pt 변환 (1mm = 2.8346pt)
-const MM  = 2.8346;
-const W   = Math.round(80 * MM);
-const H   = Math.round(80 * MM);
+// 라벨 용지 크기 (mm) — 프린터에 끼운 롤 규격과 맞출 것
+const LABEL_W_MM   = parseFloat(process.env.LABEL_WIDTH_MM  ?? '80');
+const LABEL_H_MM   = parseFloat(process.env.LABEL_HEIGHT_MM ?? '80');
 
 const app = express();
 app.use(express.json());
@@ -69,28 +62,35 @@ app.get('/health', requireAuth, (req, res) => {
     status:      'ok',
     printerName: PRINTER_NAME || '(PRINTER_NAME 미설정)',
     dryRun:      DRY_RUN,
+    labelSizeMm: `${LABEL_W_MM}x${LABEL_H_MM}`,
     timestamp:   new Date().toISOString(),
   });
 });
 
 // ── POST /print ────────────────────────────────────────────────────────────
 app.post('/print', requireAuth, async (req, res) => {
-  const { name, org, position } = req.body ?? {};
+  // 명찰에는 이름·소속만 들어간다 (직책은 받아도 인쇄하지 않음)
+  const name = String(req.body?.name ?? '').trim();
+  const org  = String(req.body?.org  ?? '').trim();
 
-  if (!name || !org) {
-    return res.status(400).json({ error: 'name, org 필드가 필요합니다.' });
+  if (!name) {
+    return res.status(400).json({ error: '이름이 필요합니다.' });
+  }
+  if (name.length > 30 || org.length > 60) {
+    return res.status(400).json({ error: '이름 또는 소속이 너무 깁니다.' });
   }
 
-  printPreview(name, org, position);
-
-  if (DRY_RUN) {
-    console.log('  → DRY_RUN 모드 — 실제 인쇄 건너뜀\n');
-    return res.json({ success: true, dryRun: true });
-  }
+  printPreview(name, org);
 
   try {
-    await printLabel(name, org, position);
-    res.json({ success: true });
+    // DRY_RUN 이어도 label.pdf 는 만들어 둔다 (열어서 모양 확인용)
+    const { needsCut } = await makeLabelPDF({ name, org, outPath: LABEL_PDF, widthMm: LABEL_W_MM, heightMm: LABEL_H_MM });
+    if (DRY_RUN) {
+      console.log(`  → DRY_RUN 모드 — 실제 인쇄 건너뜀 (미리보기: ${LABEL_PDF})\n`);
+      return res.json({ success: true, dryRun: true, cut: needsCut });
+    }
+    await sendToPrinter();
+    res.json({ success: true, cut: needsCut });
   } catch (err) {
     console.error('[print] 오류:', err.message);
     res.status(500).json({ success: false, error: err.message });
@@ -98,7 +98,7 @@ app.post('/print', requireAuth, async (req, res) => {
 });
 
 // ── 콘솔 미리보기 ─────────────────────────────────────────────────────────
-function printPreview(name, org, position) {
+function printPreview(name, org) {
   const WIDTH  = 32;
   const center = (str, w) => {
     if (str.length >= w) return str;
@@ -108,54 +108,17 @@ function printPreview(name, org, position) {
   const border = '─'.repeat(WIDTH);
 
   console.log(`\n  ┌${border}┐`);
-  console.log(`  │${center(org,  WIDTH)}│  ← 소속기관`);
-  if (position) {
-    console.log(`  │${center(position, WIDTH)}│  ← 직책`);
-  }
-  console.log(`  │${' '.repeat(WIDTH)}│`);
   console.log(`  │${center(`【 ${name} 】`, WIDTH)}│  ← 이름`);
+  console.log(`  │${center('─── ✦ ───', WIDTH)}│`);
+  console.log(`  │${center(org || '(소속 없음)', WIDTH)}│  ← 소속`);
   console.log(`  └${border}┘\n`);
 }
 
-// ── PDF 라벨 생성 + 인쇄 ──────────────────────────────────────────────────
-async function printLabel(name, org, position) {
-  await makeLabelPDF(name, org, position);
+// ── 프린터로 전송 ────────────────────────────────────────────────────────
+async function sendToPrinter() {
   const opts = { scale: 'noscale' };
   if (PRINTER_NAME) opts.printer = PRINTER_NAME;
   await printer.print(LABEL_PDF, opts);
-}
-
-function makeLabelPDF(name, org, position) {
-  return new Promise((resolve, reject) => {
-    const doc = new PDFDocument({ size: [W, H], margin: 0, autoFirstPage: true });
-    const out  = fs.createWriteStream(LABEL_PDF);
-    doc.pipe(out);
-    out.on('finish', resolve);
-    out.on('error',  reject);
-
-    // 소속기관 — 길이에 따라 폰트 크기 자동 조정 (자동 줄바꿈 포함)
-    const orgSize = org.length <= 8 ? 22 : org.length <= 14 ? 18 : 15;
-    doc.fillColor('black')
-       .font(FONT_BOLD)
-       .fontSize(orgSize)
-       .text(org, 0, H * 0.10, { width: W, align: 'center' });
-
-    // 직책 (있을 때만)
-    if (position) {
-      const posY = Math.max(doc.y + 6, H * 0.38);
-      doc.font(FONT_BOLD)
-         .fontSize(18)
-         .text(position, 0, posY, { width: W, align: 'center' });
-    }
-
-    // 이름
-    const nameY = Math.max(doc.y + 8, position ? H * 0.56 : H * 0.48);
-    doc.font(FONT_BOLD)
-       .fontSize(38)
-       .text(name, 0, nameY, { width: W, align: 'center' });
-
-    doc.end();
-  });
 }
 
 // ── 서버 시작 ─────────────────────────────────────────────────────────────
@@ -166,9 +129,38 @@ app.listen(PORT, () => {
 │  주소:    http://localhost:${PORT}               │
 │  모드:    ${DRY_RUN ? 'DRY_RUN (미리보기만)      ' : '실제 인쇄                 '}│
 │  프린터:  ${(PRINTER_NAME || '(PRINTER_NAME 미설정)').padEnd(36)}│
+│  용지:    ${`${LABEL_W_MM} x ${LABEL_H_MM} mm`.padEnd(36)}│
+│  글꼴:    ${path.basename(FONT_NAME ?? '없음!').padEnd(36)}│
 └─────────────────────────────────────────────┘
 `);
+  checkSetup();
 });
+
+// ── 다른 PC에서 처음 켤 때 흔한 문제를 시작 화면에서 바로 알려준다 ─────────────
+async function checkSetup() {
+  if (!FONT_NAME) {
+    console.warn('  ⚠ 한글 글꼴을 찾지 못했습니다. print-bridge\\fonts 폴더가 있는지 확인하세요.\n');
+  } else if (!FONT_NAME.startsWith(path.join(__dirname, 'fonts'))) {
+    console.warn(`  ⚠ 동봉 글꼴(print-bridge\\fonts)이 없어 ${path.basename(FONT_NAME)} 로 대신 인쇄합니다.\n`);
+  }
+
+  try {
+    const names = (await printer.getPrinters()).map(p => p.name);
+    if (!PRINTER_NAME) {
+      console.warn('  ⚠ .env 에 PRINTER_NAME 이 없어 "기본 프린터"로 인쇄됩니다.');
+    } else if (!names.includes(PRINTER_NAME)) {
+      console.warn(`  ⚠ 이 PC에 "${PRINTER_NAME}" 프린터가 없습니다! 인쇄가 실패합니다.`);
+    } else {
+      console.log(`  ✓ 프린터 "${PRINTER_NAME}" 확인됨\n`);
+      return;
+    }
+    console.warn('    이 PC에 설치된 프린터 (이 중 라벨프린터 이름을 .env 의 PRINTER_NAME 에 그대로 복사):');
+    names.forEach(n => console.warn(`      - ${n}`));
+    console.warn('');
+  } catch (err) {
+    console.warn('  ⚠ 프린터 목록을 확인하지 못했습니다:', err.message);
+  }
+}
 
 process.on('SIGINT', () => {
   console.log('\n서버 종료');

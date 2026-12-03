@@ -1,0 +1,8 @@
+Noto Sans KR (NotoSansKR-Black.ttf, NotoSansKR-Bold.ttf)
+
+(c) 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'.
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+This license is available with a FAQ at: https://scripts.sil.org/OFL
+
+명찰 라벨 인쇄용으로 함께 배포합니다. 글꼴 파일은 수정하지 않았습니다.
