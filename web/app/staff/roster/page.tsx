@@ -3,8 +3,9 @@
 /**
  * /staff/roster?event=행사명
  * 행사 출석부 — 고딕체 공식 문서 양식.
- * 담당자가 일시·장소를 입력(스프레드시트에 저장 안 함)하면 미리보기에 반영되고,
- * [인쇄 / PDF로 저장]으로 출력합니다. 이름은 가나다순으로 정렬됩니다.
+ * 담당자가 일시(달력)·장소(드롭다운)를 고르면(스프레드시트에 저장 안 함) 미리보기에
+ * 반영되고, [인쇄 / PDF로 저장]으로 출력합니다. 이름은 가나다순으로 정렬됩니다.
+ * PDF 파일명은 '{행사명} 출석부_{YYMMDD}' (페이지 제목으로 지정).
  */
 
 import { Suspense, useEffect, useMemo, useState, type ReactNode } from 'react';
@@ -22,6 +23,34 @@ interface RosterRow {
 
 const TOKEN_KEY = 'staff_auth_token';
 const COLUMNS_KEY = 'roster_columns'; // 인쇄할 열 선택 (이 브라우저에만 기억)
+
+// 장소 드롭다운 — '직접입력'을 고르면 입력칸이 나온다
+const PLACES = ['협회 202호 세미나실', '협회 205호 교육장', '협회 304호 다락(多樂)실'];
+const CUSTOM_PLACE = '__custom';
+
+const WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
+
+// 'YYYY-MM-DD' (달력 입력값) → Date. 시간대 영향 없이 그 날짜 그대로
+function parseIsoDate(iso: string): Date | null {
+  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : null;
+}
+function todayIso(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+// 출석부 표기: 2026. 12. 18.(금)
+function formatKoreanDate(iso: string): string {
+  const d = parseIsoDate(iso);
+  return d ? `${d.getFullYear()}. ${d.getMonth() + 1}. ${d.getDate()}.(${WEEKDAYS[d.getDay()]})` : '';
+}
+// PDF 파일명용: 261218
+function yymmdd(iso: string): string {
+  const d = parseIsoDate(iso);
+  return d
+    ? `${String(d.getFullYear()).slice(2)}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`
+    : '';
+}
 
 function hhmm(v: string | null): string {
   if (!v) return '';
@@ -76,8 +105,24 @@ function RosterInner() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
 
-  const [dateStr, setDateStr] = useState('');
-  const [place, setPlace]     = useState('');
+  const [dateIso, setDateIso]         = useState('');   // 달력 값 'YYYY-MM-DD'
+  const [placeChoice, setPlaceChoice] = useState('');   // PLACES 중 하나 | CUSTOM_PLACE | ''
+  const [placeCustom, setPlaceCustom] = useState('');
+  const dateStr = formatKoreanDate(dateIso);
+  const place = placeChoice === CUSTOM_PLACE ? placeCustom.trim() : placeChoice;
+
+  // PDF 파일명 = 페이지 제목 (크롬 'PDF로 저장'이 제목을 파일명으로 씀)
+  // 예) 지원기관 담당자 간담회 출석부_261218
+  const pdfName = `${event} 출석부${yymmdd(dateIso) ? `_${yymmdd(dateIso)}` : ''}`
+    .replace(/[\\/:*?"<>|]/g, '_'); // 파일명에 못 쓰는 문자
+  // Next.js가 나중에 제목을 기본값으로 되돌릴 수 있으므로, 인쇄 직전(버튼·Ctrl+P 모두)에도 다시 지정
+  useEffect(() => {
+    if (!event) return;
+    const apply = () => { document.title = pdfName; };
+    apply();
+    window.addEventListener('beforeprint', apply);
+    return () => window.removeEventListener('beforeprint', apply);
+  }, [event, pdfName]);
 
   // 인쇄할 열 — 첫 렌더는 전체, 마운트 후 저장된 선택으로 (서버/클라이언트 불일치 방지)
   const [visibleKeys, setVisibleKeys] = useState<ColKey[]>(ALL_KEYS);
@@ -96,11 +141,8 @@ function RosterInner() {
   const weightSum = visibleCols.reduce((s, c) => s + c.weight, 0);
   const hasSignature = visibleKeys.includes('signature');
 
-  // 일시 기본값 = 오늘 (2026. 7. 14. 양식)
-  useEffect(() => {
-    const d = new Date();
-    setDateStr(`${d.getFullYear()}. ${d.getMonth() + 1}. ${d.getDate()}.`);
-  }, []);
+  // 일시 기본값 = 오늘 (마운트 후 설정 — 서버/클라이언트 날짜 불일치 방지)
+  useEffect(() => { setDateIso(todayIso()); }, []);
 
   useEffect(() => {
     const token = typeof window !== 'undefined' ? localStorage.getItem(TOKEN_KEY) : null;
@@ -151,15 +193,28 @@ function RosterInner() {
         <div className="controls no-print">
           <div className="grp">
             <label htmlFor="in-date">일시</label>
-            <input id="in-date" type="text" value={dateStr} placeholder="2026. 7. 14."
-                   onChange={e => setDateStr(e.target.value)} />
+            <input id="in-date" type="date" value={dateIso}
+                   onChange={e => setDateIso(e.target.value)} />
           </div>
           <div className="grp">
             <label htmlFor="in-place">장소</label>
-            <input id="in-place" type="text" value={place} placeholder="예) 협회 대강당"
-                   onChange={e => setPlace(e.target.value)} />
+            <select id="in-place" value={placeChoice} onChange={e => setPlaceChoice(e.target.value)}>
+              <option value="">장소 선택</option>
+              {PLACES.map(p => <option key={p} value={p}>{p}</option>)}
+              <option value={CUSTOM_PLACE}>직접입력</option>
+            </select>
           </div>
-          <p className="hint">일시·장소를 입력하면 아래 미리보기에 반영됩니다. (저장되지 않으며, 인쇄물에만 표시됩니다)</p>
+          {placeChoice === CUSTOM_PLACE && (
+            <div className="grp">
+              <label htmlFor="in-place-custom">장소 직접입력</label>
+              <input id="in-place-custom" type="text" value={placeCustom} placeholder="예) 서울시청 다목적홀"
+                     autoFocus onChange={e => setPlaceCustom(e.target.value)} />
+            </div>
+          )}
+          <p className="hint">
+            일시·장소는 아래 미리보기에 반영되며 저장되지 않습니다.
+            PDF 파일 이름: <b className="fname">{pdfName}.pdf</b>
+          </p>
 
           <div className="cols">
             <span className="cols-lab">인쇄할 열</span>
@@ -271,12 +326,15 @@ function RosterInner() {
         }
         .controls .grp { display: flex; flex-direction: column; gap: 5px; }
         .controls label { font-size: 12px; color: #6b7280; font-weight: 700; }
-        .controls input {
+        .controls input, .controls select {
           font: inherit; font-size: 14px; padding: 8px 11px; border: 1px solid #d3d9e0;
-          border-radius: 8px; background: #fff; color: #1f2733; min-width: 220px;
+          border-radius: 8px; background: #fff; color: #1f2733; min-width: 220px; height: 40px;
+          box-sizing: border-box;
         }
-        .controls input:focus { outline: 2px solid #008e90; outline-offset: 0; border-color: #008e90; }
+        .controls select { cursor: pointer; }
+        .controls input:focus, .controls select:focus { outline: 2px solid #008e90; outline-offset: 0; border-color: #008e90; }
         .hint { width: 100%; margin: 0; color: #6b7280; font-size: 12px; }
+        .hint .fname { color: #00585a; font-weight: 700; }
 
         .cols {
           width: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px;
@@ -329,6 +387,8 @@ function RosterInner() {
         .roster thead th {
           background: #e7eef7; color: #1e3a5f; font-weight: 700; text-align: center;
           border-color: #2f3a47; height: 42px; letter-spacing: 1px;
+          /* 좁은 '연번' 칸에서 제목이 '연/번' 두 줄로 꺾이지 않게 */
+          white-space: nowrap; padding-left: 4px; padding-right: 4px;
         }
         .roster tbody td { height: 46px; vertical-align: middle; }
         /* 서명 열이 없으면 서명 이미지 높이가 필요 없으므로 줄을 낮춰 한 장에 더 많이 */
